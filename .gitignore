@@ -1,0 +1,25 @@
+# Frontend
+node_modules/
+dist/
+.vite/
+
+# Backend
+target/
+*.class
+
+# Local configuration
+.env
+.env.*
+!.env.example
+application-local.yml
+application-local.yaml
+application-local.properties
+
+# Editors and operating systems
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+
