@@ -1,7 +1,0 @@
-spring:
-  application:
-    name: teacher-ai-backend
-
-server:
-  port: 8080
-

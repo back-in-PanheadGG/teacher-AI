@@ -1,0 +1,18 @@
+spring:
+  application:
+    name: teacher-ai-backend
+  config:
+    import: optional:classpath:application-local.yml
+
+server:
+  port: 8080
+
+teacherai:
+  mock:
+    block1-ai: true
+    block1-task: false
+    block2-rag: true
+    block3-chat: true
+    block4-lesson: true
+    block4-code: true
+    block5-runtime: true

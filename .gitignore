@@ -23,3 +23,12 @@ application-local.properties
 Thumbs.db
 *.log
 
+
+# Local configuration (all modules)
+**/application-local.yml
+
+# Local storage
+storage/
+
+# Frontend local env
+frontend/.env.local
