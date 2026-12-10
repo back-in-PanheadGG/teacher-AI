@@ -1,0 +1,70 @@
+{
+  "intent": {
+    "topic": "单链表头插",
+    "targetAudience": "大二计算机专业",
+    "durationMinutes": 45,
+    "keyPoints": ["赋值顺序"],
+    "boundMaterialIds": ["mat-1"],
+    "needCodeDemo": true,
+    "missingFields": [],
+    "priorKnowledge": "会用 Python 类和对象",
+    "painPoint": "覆盖链接后丢失原后继",
+    "expectedOutcome": "能单步解释两种赋值顺序的差异"
+  },
+  "snapshot": {
+    "versionId": "ver-1",
+    "projectId": "project-1",
+    "lessonId": "lesson-1",
+    "versionNo": 1,
+    "parentVersionId": null,
+    "title": "单链表头插",
+    "learningObjectives": ["预测并验证指针赋值顺序的影响"],
+    "blocks": [
+      {
+        "blockId": "insert",
+        "blockType": "CODE",
+        "title": "单步跟踪头插",
+        "sectionLabel": "01 / 断点实验",
+        "calloutType": "TIP",
+        "markdownContent": "观察头插法如何接回原后继。",
+        "citedChunkIds": ["chunk-1"],
+        "terms": [{"term": "头插法", "formalDef": "把新结点插到链表头部。", "plainAnalogy": "新车厢接到原列车最前面。"}],
+        "codePayload": {
+          "language": "python",
+          "sourceCode": "head = {'next': 'old'}\nnode = {}\nnode['next'] = head['next']\nhead['next'] = node\nprint(node['next'])",
+          "suggestedBreakpoints": [3, 5],
+          "runCommandHint": "python demo.py",
+          "variants": [
+            {
+              "variantId": "reverse-order",
+              "label": "交换两行赋值",
+              "changedSummary": "第 3、4 行交换顺序",
+              "sourceCode": "head = {'next': 'old'}\nnode = {}\nhead['next'] = node\nnode['next'] = head['next']\nprint(node['next'])",
+              "modifiedLines": [3, 4],
+              "expectedDiffNote": "新结点指向自身，原后继从链表中丢失。"
+            }
+          ]
+        }
+      },
+      {
+        "blockId": "predict",
+        "blockType": "EXERCISE",
+        "title": "预测结果",
+        "exercisePayload": {
+          "question": "先修改头结点的 next 会发生什么？",
+          "options": [{"key": "A", "text": "原后继仍可达"}, {"key": "B", "text": "新结点指向自身"}],
+          "correctKey": "B",
+          "explanation": "读取到的 head.next 已经是新结点自身。",
+          "triggerHint": "对照实验第 4 行。"
+        }
+      }
+    ],
+    "previewUrl": "/api/versions/ver-1/preview",
+    "commitNote": "初稿",
+    "createdAt": "2026-12-11T08:00:00Z",
+    "glossary": [],
+    "qualityGate": [
+      {"ruleId": "CODE_AND_BREAKPOINT_VALID", "status": "PASS", "message": "代码及推荐断点有效。", "fixHint": null}
+    ]
+  }
+}

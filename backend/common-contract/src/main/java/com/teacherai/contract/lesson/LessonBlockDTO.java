@@ -8,5 +8,14 @@ public record LessonBlockDTO(
         String title,
         String markdownContent,
         CodePayloadDTO codePayload,
-        List<String> citedChunkIds
-) {}
+        List<String> citedChunkIds,
+        String sectionLabel,
+        String calloutType,
+        ExercisePayloadDTO exercisePayload,
+        List<TermGlossDTO> terms
+) {
+    public LessonBlockDTO(String blockId, BlockType blockType, String title,
+                          String markdownContent, CodePayloadDTO codePayload, List<String> citedChunkIds) {
+        this(blockId, blockType, title, markdownContent, codePayload, citedChunkIds, null, null, null, null);
+    }
+}
