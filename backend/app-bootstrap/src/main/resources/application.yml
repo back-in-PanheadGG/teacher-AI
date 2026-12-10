@@ -3,10 +3,33 @@ spring:
     name: teacher-ai-backend
   config:
     import: optional:classpath:application-local.yml
+  datasource:
+    url: jdbc:h2:mem:teacherai;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 55MB
 
 server:
   port: 8080
 
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: alpha
+
+# 全局 Mock 开关（按模块逐一关闭以完成 M3 联调）
 teacherai:
   mock:
     block1-ai: true
@@ -16,3 +39,26 @@ teacherai:
     block4-lesson: true
     block4-code: true
     block5-runtime: true
+
+# 区块 1 AI 适配层配置（严禁将真实 API Key 提交至 Git，请使用环境变量或 application-local.yml）
+app:
+  ai:
+    mock: ${teacherai.mock.block1-ai:true}
+    base-url: ${AI_BASE_URL:https://api.deepseek.com/v1}
+    api-key: ${AI_API_KEY:}
+    chat-model: ${AI_CHAT_MODEL:deepseek-chat}
+    embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-3-small}
+    vision-model: ${AI_VISION_MODEL:gpt-4o-mini}
+    asr-model: ${AI_ASR_MODEL:whisper-1}
+    connect-timeout-ms: 5000
+    read-timeout-ms: 60000
+    max-retries: 2
+    mock-embedding-dim: 128
+  infra:
+    default-teacher-id: teacher-demo-01
+    require-auth-header: false
+    sse-max-connections: 200
+    sse-timeout-ms: 1800000
+    sse-heartbeat-interval-ms: 25000
+    storage-root: ../storage
+    seed-demo-project: true

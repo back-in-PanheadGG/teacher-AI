@@ -1,0 +1,23 @@
+# 复制本文件为 application-local.yml（已被 .gitignore 忽略，严禁提交至 Git 仓库）
+# 用于注入真实云端大模型 API Key 或切换本地 MySQL 8.0 数据库。
+
+app:
+  ai:
+    mock: false
+    # OpenAI 兼容接口地址示例：
+    # DeepSeek: https://api.deepseek.com/v1
+    # 通义千问 DashScope: https://dashscope.aliyuncs.com/compatible-mode/v1
+    # 智谱 GLM: https://open.bigmodel.cn/api/paas/v4
+    base-url: https://api.deepseek.com/v1
+    api-key: sk-your-real-api-key-here
+    chat-model: deepseek-chat
+    embedding-model: text-embedding-3-small
+    asr-model: whisper-1
+
+# 如需切换至本地 MySQL 8.0，请取消以下注释并执行 docs/sql/01_sys.sql：
+# spring:
+#   datasource:
+#     url: jdbc:mysql://localhost:3306/teacher_ai?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
+#     driver-class-name: com.mysql.cj.jdbc.Driver
+#     username: root
+#     password: your-password

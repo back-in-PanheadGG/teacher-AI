@@ -29,6 +29,7 @@
 
   <properties>
     <java.version>21</java.version>
+    <springdoc.version>3.2.1</springdoc.version>
   </properties>
 
   <dependencyManagement>
@@ -62,6 +63,11 @@
         <groupId>com.teacherai</groupId>
         <artifactId>block5-code-sandbox</artifactId>
         <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.springdoc</groupId>
+        <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+        <version>${springdoc.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>
