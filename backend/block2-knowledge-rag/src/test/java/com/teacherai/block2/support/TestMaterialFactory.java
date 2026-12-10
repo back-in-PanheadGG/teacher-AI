@@ -186,6 +186,30 @@ public final class TestMaterialFactory {
         }
     }
 
+    /**
+     * 生成 DOCX：第一个标题故意超长（用于验证 section_title 的 255 截断保护）。
+     *
+     * @param headingLength 标题字符数
+     */
+    public static byte[] docxWithLongHeading(int headingLength) throws Exception {
+        StringBuilder heading = new StringBuilder("第 1 章 ");
+        while (heading.length() < headingLength) {
+            heading.append("超长章节标题用于验证字段截断");
+        }
+        try (XWPFDocument document = new XWPFDocument();
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            XWPFParagraph headingParagraph = document.createParagraph();
+            headingParagraph.setStyle("Heading1");
+            headingParagraph.createRun().setText(heading.toString());
+
+            XWPFParagraph body = document.createParagraph();
+            body.createRun().setText("单链表由若干结点组成，每个结点包含数据域与指针域。");
+
+            document.write(out);
+            return out.toByteArray();
+        }
+    }
+
     // ===================== TXT =====================
 
     /**

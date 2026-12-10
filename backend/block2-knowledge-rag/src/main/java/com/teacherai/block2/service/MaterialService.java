@@ -52,6 +52,8 @@ public class MaterialService {
     private static final String DEFAULT_USAGE_TAG = "参考课件";
     private static final String ID_PREFIX_MATERIAL = "mat-";
     private static final int MAX_USAGE_TAG_LENGTH = 32;
+    /** 与 kb_material.file_name 列宽一致（VARCHAR(255)）。 */
+    private static final int MAX_FILE_NAME_LENGTH = 255;
     private static final int MAX_PAGE_SIZE = 100;
 
     private final KbMaterialRepository materialRepository;
@@ -180,22 +182,27 @@ public class MaterialService {
      * <p>解析中的资料拒绝删除（40902），避免 Worker 写到一半文件被删导致状态错乱。</p>
      */
     public boolean deleteMaterial(String materialId) {
+        // 主线程先做归属校验（需要教师上下文）与一次快速失败，真正的一致性判断放进事务内
         KbMaterialEntity material = requireMaterial(materialId);
         projectOwnershipChecker.requireOwnedProject(material.getProjectId());
-
-        if (material.getStatus() == MaterialStatus.PARSING) {
-            throw new BusinessException(ErrorCode.MATERIAL_PARSING_LOCKED,
-                    "资料《" + material.getFileName() + "》正在解析中，请等待完成后再删除");
-        }
+        String filePath = material.getFilePath();
 
         Boolean committed = transactionTemplate.execute(status -> {
+            // 事务内重新查询并复核状态：避免「查询后、删库前」Worker 恰好切到 PARSING 的竞态
+            KbMaterialEntity current = materialRepository.findById(materialId)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.MATERIAL_NOT_FOUND,
+                            "资料不存在: " + materialId));
+            if (current.getStatus() == MaterialStatus.PARSING) {
+                throw new BusinessException(ErrorCode.MATERIAL_PARSING_LOCKED,
+                        "资料《" + current.getFileName() + "》正在解析中，请等待完成后再删除");
+            }
             chunkRepository.deleteAllByMaterialId(materialId);
-            materialRepository.delete(material);
+            materialRepository.delete(current);
             return Boolean.TRUE;
         });
 
         // 事务提交后再做不可回滚的副作用（删文件、清缓存）
-        boolean fileDeleted = storageService.delete(material.getFilePath());
+        boolean fileDeleted = storageService.delete(filePath);
         vectorIndexService.removeMaterial(materialId);
         log.info("资料已删除: materialId={}, 原件删除={}", materialId, fileDeleted);
         return Boolean.TRUE.equals(committed);
@@ -291,6 +298,12 @@ public class MaterialService {
         return tag.length() <= MAX_USAGE_TAG_LENGTH ? tag : tag.substring(0, MAX_USAGE_TAG_LENGTH);
     }
 
+    /**
+     * 归一化文件名：去掉客户端可能带上的路径前缀，并截断到 kb_material.file_name 的列宽（255）。
+     *
+     * <p>截断时必须保留扩展名：扩展名决定了用哪个解析器，丢了扩展名就等于把资料变成不可解析的
+     * 垃圾数据。所以策略是“截主干、留后缀”。</p>
+     */
     private String sanitizeFileName(String originalName) {
         if (originalName == null || originalName.isBlank()) {
             return "unnamed-material";
@@ -300,7 +313,23 @@ public class MaterialService {
         if (slash >= 0) {
             name = name.substring(slash + 1);
         }
-        return name.isBlank() ? "unnamed-material" : name;
+        name = name.strip();
+        if (name.isBlank()) {
+            return "unnamed-material";
+        }
+        if (name.length() <= MAX_FILE_NAME_LENGTH) {
+            return name;
+        }
+        int dot = name.lastIndexOf('.');
+        String extension = (dot > 0 && dot < name.length() - 1) ? name.substring(dot) : "";
+        // 防止出现「扩展名本身就把列宽占满」的极端情况
+        if (extension.length() >= MAX_FILE_NAME_LENGTH) {
+            return name.substring(0, MAX_FILE_NAME_LENGTH);
+        }
+        int keep = MAX_FILE_NAME_LENGTH - extension.length();
+        String truncated = name.substring(0, keep) + extension;
+        log.warn("文件名超长已截断({} -> {}): {}", name.length(), truncated.length(), truncated);
+        return truncated;
     }
 
     private String extractExtension(String fileName) {

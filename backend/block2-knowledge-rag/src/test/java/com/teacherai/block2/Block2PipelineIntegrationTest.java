@@ -270,6 +270,26 @@ class Block2PipelineIntegrationTest {
     // ==================== 用例 6：参数与权限校验 ====================
 
     @Test
+    @DisplayName("超长文件名落库前截断到 255 并保留扩展名，不得让 MySQL 严格模式插入失败")
+    void overlongFileNameIsTruncatedKeepingExtension() throws Exception {
+        String projectId = createProject("超长文件名");
+        String longName = "数据结构".repeat(80) + ".pdf";   // 240 + 4 > 255
+        assertThat(longName.length()).isGreaterThan(255);
+
+        String materialId = upload(projectId, longName, TestMaterialFactory.pdfThreePages());
+        awaitStatus(materialId, MaterialStatus.READY);
+
+        KbMaterialEntity material = materialRepository.findById(materialId).orElseThrow();
+        assertThat(material.getFileName().length())
+                .as("kb_material.file_name 是 VARCHAR(255)")
+                .isLessThanOrEqualTo(255);
+        assertThat(material.getFileName())
+                .as("截断必须保留扩展名，否则后续无法判定解析器")
+                .endsWith(".pdf");
+        assertThat(material.getFileType()).isEqualTo("pdf");
+    }
+
+    @Test
     @DisplayName("非法格式 40002 / 资料不存在 40403 / 跨教师访问 40300")
     void validationAndOwnershipErrors() throws Exception {
         String projectId = createProject("参数与权限");

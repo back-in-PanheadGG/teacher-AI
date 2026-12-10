@@ -111,10 +111,11 @@ class MaterialParserTest {
     }
 
     @Test
-    @DisplayName("音视频解析：转写与关键帧都转成带时间段定位的证据段落")
+    @DisplayName("视频解析：转写与关键帧都转成带时间段定位的证据段落")
     void parsesMediaWithTimeRangeLocator() throws Exception {
         Path file = writeFile("lecture.mp4", new byte[]{0x00, 0x01, 0x02});
-        MediaMaterialParser parser = new MediaMaterialParser(new StubModelAdapterClient());
+        StubModelAdapterClient stub = new StubModelAdapterClient();
+        MediaMaterialParser parser = new MediaMaterialParser(stub);
 
         ParsedDocument document = parser.parse(file, "mp4");
 
@@ -122,8 +123,57 @@ class MaterialParserTest {
         assertThat(document.segments().get(0).sourceLocator()).isEqualTo("00:00-00:06");
         assertThat(document.segments().get(0).text()).contains("单链表");
         assertThat(document.segments().stream().anyMatch(s -> s.sourceLocator().startsWith("关键帧")))
-                .as("关键帧描述也要作为独立证据")
+                .as("视频的关键帧描述也要作为独立证据")
                 .isTrue();
+        assertThat(stub.keyframeCalls()).as("视频必须调用一次关键帧理解").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("纯音频解析：只做 ASR 转写，绝不触发关键帧理解")
+    void audioFileNeverCallsKeyframeAnalysis() throws Exception {
+        Path file = writeFile("lecture.mp3", new byte[]{0x00, 0x01, 0x02});
+        StubModelAdapterClient stub = new StubModelAdapterClient();
+        MediaMaterialParser parser = new MediaMaterialParser(stub);
+
+        ParsedDocument document = parser.parse(file, "mp3");
+
+        assertThat(document.segments()).isNotEmpty();
+        assertThat(document.segments().get(0).sourceLocator()).isEqualTo("00:00-00:06");
+        assertThat(stub.keyframeCalls())
+                .as("音频没有画面，调用视觉模型只会浪费带宽并失败")
+                .isZero();
+        assertThat(document.segments())
+                .as("音频不得混入“视频关键帧”切片")
+                .noneMatch(s -> s.sourceLocator().startsWith("关键帧"))
+                .noneMatch(s -> "视频关键帧".equals(s.sectionTitle()));
+    }
+
+    @Test
+    @DisplayName("PPTX 每页标题只出现一次，不因遍历形状而重复拼接")
+    void pptxTitleIsNotDuplicated() throws Exception {
+        Path file = writeFile("course.pptx", TestMaterialFactory.pptxTwoSlides());
+
+        ParsedDocument document = new PptxMaterialParser().parse(file, "pptx");
+
+        String firstSlideText = document.segments().get(0).text();
+        int occurrences = firstSlideText.split("第 1 章 单链表基础", -1).length - 1;
+        assertThat(occurrences).as("标题重复会让切片开头的标题出现两次，污染关键词权重").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("超长章节标题在解析阶段就截断到 255，避免 MySQL 严格模式插入失败")
+    void longHeadingIsTruncatedTo255() throws Exception {
+        Path file = writeFile("long-heading.docx", TestMaterialFactory.docxWithLongHeading(320));
+
+        ParsedDocument document = new DocxMaterialParser().parse(file, "docx");
+
+        assertThat(document.segments()).isNotEmpty();
+        assertThat(document.segments())
+                .extracting(ParsedSegment::sectionTitle)
+                .filteredOn(java.util.Objects::nonNull)
+                .allSatisfy(title -> assertThat(title.length())
+                        .as("kb_chunk.section_title 是 VARCHAR(255)")
+                        .isLessThanOrEqualTo(255));
     }
 
     @Test
@@ -171,7 +221,14 @@ class MaterialParserTest {
 
         @Override
         public List<FrameSummaryDTO> analyzeKeyframes(String localMediaPath) {
+            keyframeCalls++;   // 用于断言“音频不得触发关键帧理解”
             return List.of(new FrameSummaryDTO("00:00:15", "板书展示结点结构与 next 指针", "struct Node"));
+        }
+
+        private int keyframeCalls;
+
+        int keyframeCalls() {
+            return keyframeCalls;
         }
     }
 }

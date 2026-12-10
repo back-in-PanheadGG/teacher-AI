@@ -2,6 +2,7 @@ package com.teacherai.block2.service;
 
 import com.teacherai.block2.config.KnowledgeProperties;
 import com.teacherai.block2.parser.MaterialParseException;
+import com.teacherai.block2.parser.TextNormalizer;
 import com.teacherai.block2.repository.KbChunkRepository;
 import com.teacherai.block2.repository.entity.KbChunkEntity;
 import com.teacherai.block2.repository.entity.KbMaterialEntity;
@@ -41,6 +42,12 @@ import java.util.function.IntConsumer;
 public class VectorIndexService {
 
     private static final Logger log = LoggerFactory.getLogger(VectorIndexService.class);
+
+    /** 与 kb_chunk.section_title 列宽一致（VARCHAR(255)）。 */
+    private static final int MAX_SECTION_TITLE_LENGTH = 255;
+
+    /** 与 kb_chunk.source_locator 列宽一致（VARCHAR(64)）。 */
+    private static final int MAX_SOURCE_LOCATOR_LENGTH = 64;
 
     private final KbChunkRepository chunkRepository;
     private final ModelAdapterClient modelAdapterClient;
@@ -123,9 +130,15 @@ public class VectorIndexService {
                 entity.setMaterialId(materialId);
                 entity.setProjectId(projectId);
                 entity.setChunkIndex(cursor + i);
-                entity.setSectionTitle(draft.sectionTitle());
+                // kb_chunk.section_title 是 VARCHAR(255)：写入前统一截断，
+                // 否则 MySQL 8.0 严格模式下超长章节标题会直接抛 Data truncation 让整份资料解析失败
+                entity.setSectionTitle(TextNormalizer.truncate(draft.sectionTitle(), MAX_SECTION_TITLE_LENGTH));
                 entity.setContent(draft.content());
-                entity.setSourceLocator(draft.sourceLocator() == null ? "未标注位置" : draft.sourceLocator());
+                // source_locator 同为 VARCHAR(64) 且 NOT NULL，截断后仍为空时给兜底值
+                String locator = TextNormalizer.truncate(
+                        draft.sourceLocator() == null ? "未标注位置" : draft.sourceLocator(),
+                        MAX_SOURCE_LOCATOR_LENGTH);
+                entity.setSourceLocator(locator == null || locator.isBlank() ? "未标注位置" : locator);
                 entity.setTokenCount(draft.charCount());
                 entity.setEmbeddingJson(serializeVector(vector));
                 entity.setCreatedAt(now);

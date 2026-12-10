@@ -36,6 +36,9 @@ public class PptxMaterialParser implements MaterialParser {
 
     private static final Set<String> EXTENSIONS = Set.of("pptx");
 
+    /** 与 kb_chunk.section_title 列宽一致（VARCHAR(255)）。 */
+    private static final int MAX_SECTION_TITLE_LENGTH = 255;
+
     @Override
     public Set<String> supportedExtensions() {
         return EXTENSIONS;
@@ -54,15 +57,16 @@ public class PptxMaterialParser implements MaterialParser {
             int page = 0;
             for (XSLFSlide slide : slides) {
                 page++;
-                String slideTitle = extractSlideTitle(slide);
-                if (docTitle == null && slideTitle != null) {
-                    docTitle = TextNormalizer.truncate(slideTitle, 255);
+                SlideTitle slideTitle = extractSlideTitle(slide);
+                if (docTitle == null && slideTitle.text() != null) {
+                    docTitle = TextNormalizer.truncate(slideTitle.text(), MAX_SECTION_TITLE_LENGTH);
                 }
                 StringBuilder body = new StringBuilder();
-                if (slideTitle != null) {
-                    body.append(slideTitle).append('\n');
+                if (slideTitle.text() != null) {
+                    body.append(slideTitle.text()).append('\n');
                 }
-                appendShapeText(slide.getShapes(), body);
+                // 跳过标题形状，避免标题被拼两次（会让切片开头的标题重复、污染关键词权重）
+                appendShapeText(slide.getShapes(), body, slideTitle.shape());
 
                 String notes = extractNotes(slide);
                 if (!notes.isEmpty()) {
@@ -71,7 +75,10 @@ public class PptxMaterialParser implements MaterialParser {
 
                 String text = TextNormalizer.normalize(body.toString());
                 if (!text.isEmpty()) {
-                    segments.add(new ParsedSegment(text, "第 " + page + " 页", slideTitle));
+                    segments.add(new ParsedSegment(
+                            text,
+                            "第 " + page + " 页",
+                            TextNormalizer.truncate(slideTitle.text(), MAX_SECTION_TITLE_LENGTH)));
                 }
             }
         } catch (MaterialParseException ex) {
@@ -85,29 +92,50 @@ public class PptxMaterialParser implements MaterialParser {
         return new ParsedDocument(docTitle, "pptx", segments);
     }
 
-    /** 优先取占位符为标题的形状，退化时取首个非空文本形状。 */
-    private String extractSlideTitle(XSLFSlide slide) {
-        String fallback = null;
-        for (XSLFShape shape : slide.getShapes()) {
-            if (shape instanceof XSLFTextShape textShape) {
-                String text = TextNormalizer.singleLine(textShape.getText());
-                if (text.isEmpty()) {
-                    continue;
-                }
-                Placeholder placeholder = textShape.getPlaceholder();
-                if (placeholder == Placeholder.TITLE || placeholder == Placeholder.CENTERED_TITLE) {
-                    return text;
-                }
-                if (fallback == null && placeholder == null) {
-                    fallback = text;
-                }
-            }
-        }
-        return fallback;
+    /**
+     * 幻灯片标题及其来源形状。
+     *
+     * @param text  标题文本（可能为 null）
+     * @param shape 标题所在的形状；{@code appendShapeText} 靠它跳过重复拼接
+     */
+    private record SlideTitle(String text, XSLFShape shape) {
     }
 
-    private void appendShapeText(List<XSLFShape> shapes, StringBuilder sb) {
+    /** 优先取占位符为标题的形状，退化时取首个非占位符文本形状。 */
+    private SlideTitle extractSlideTitle(XSLFSlide slide) {
+        XSLFTextShape fallback = null;
+        for (XSLFShape shape : slide.getShapes()) {
+            if (!(shape instanceof XSLFTextShape textShape)) {
+                continue;
+            }
+            String text = TextNormalizer.singleLine(textShape.getText());
+            if (text.isEmpty()) {
+                continue;
+            }
+            Placeholder placeholder = textShape.getPlaceholder();
+            if (placeholder == Placeholder.TITLE || placeholder == Placeholder.CENTERED_TITLE) {
+                return new SlideTitle(text, textShape);
+            }
+            if (fallback == null && placeholder == null) {
+                fallback = textShape;
+            }
+        }
+        if (fallback != null) {
+            return new SlideTitle(TextNormalizer.singleLine(fallback.getText()), fallback);
+        }
+        return new SlideTitle(null, null);
+    }
+
+    /**
+     * 把幻灯片上的文字按形状顺序追加到正文。
+     *
+     * @param skip 已作为标题单独处理的形状，这里跳过，避免同一段文字被拼两次
+     */
+    private void appendShapeText(List<XSLFShape> shapes, StringBuilder sb, XSLFShape skip) {
         for (XSLFShape shape : shapes) {
+            if (shape == skip) {
+                continue;
+            }
             if (shape instanceof XSLFTable table) {
                 for (XSLFTableRow row : table.getRows()) {
                     List<String> cells = new ArrayList<>();

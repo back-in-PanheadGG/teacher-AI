@@ -44,6 +44,9 @@ public class DocxMaterialParser implements MaterialParser {
     /** 连续段落累积到该字数就输出一个解析段落。 */
     private static final int PARAGRAPH_PACK_TARGET_CHARS = 350;
 
+    /** 与 kb_chunk.section_title 列宽一致（VARCHAR(255)）。 */
+    private static final int MAX_SECTION_TITLE_LENGTH = 255;
+
     @Override
     public Set<String> supportedExtensions() {
         return EXTENSIONS;
@@ -75,7 +78,9 @@ public class DocxMaterialParser implements MaterialParser {
                         if (flush(segments, buffer, bufferStartParagraph, bufferEndParagraph, bufferSection)) {
                             buffer = new StringBuilder();
                         }
-                        currentSection = TextNormalizer.singleLine(text);
+                        // kb_chunk.section_title 是 VARCHAR(255)，章节标题在源头就截断
+                        currentSection = TextNormalizer.truncate(
+                                TextNormalizer.singleLine(text), MAX_SECTION_TITLE_LENGTH);
                         if (docTitle == null) {
                             docTitle = TextNormalizer.truncate(currentSection, 255);
                         }
