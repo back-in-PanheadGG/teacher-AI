@@ -427,6 +427,6 @@ function finishPrint() {
   .section-heading { margin-bottom: 4pt; }
   .section-heading, .quiz h3 { break-after: avoid; }
   .quiz-option, .print-only { break-inside: avoid; }
-  .outcomes li::before, .lesson-view :deep(.term), .eyebrow, .sec-no { color: #000; }
+  .outcomes li::before, .lesson-view :deep(.term), .lesson-heading > .eyebrow, .quiz-hint, .sec-no { color: #000; }
 }
 </style>

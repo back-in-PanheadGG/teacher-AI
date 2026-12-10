@@ -161,7 +161,7 @@ const locals = computed(() => computeLocalsDiff(beforeLocals.value, debugLocals.
 }
 @media print {
   .dbg-card, .dbg-line, .dbg-source, .dbg-compare { background: white !important; color: black !important; border-color: #bbb; }
-  .dbg-card { margin-top: 5pt; padding: 6pt; break-inside: avoid-page; }
+  .dbg-card { margin-top: 5pt; padding: 6pt; }
   .dbg-body { display: block; }
   .dbg-line, .dbg-line button { font-size: 9pt; line-height: 1.45; }
   .dbg-heading .eyebrow, .run-hint, .dbg-compare strong, .dbg-line button { color: black; }
