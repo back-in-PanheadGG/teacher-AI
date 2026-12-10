@@ -1,90 +1,57 @@
 <template>
-  <el-container class="workbench-root">
-    <el-header class="top-bar">
-      <div class="bar-left">
-        <strong class="brand">Teacher-AI 极简备课工作台</strong>
-        <el-select
-          v-model="currentProjectId"
-          placeholder="选择备课项目"
-          style="width: 300px"
-          @change="handleProjectSwitch"
-        >
-          <el-option
-            v-for="p in projects"
-            :key="p.projectId"
-            :label="`${p.name} (${p.subject})`"
-            :value="p.projectId"
-          />
-        </el-select>
-        <el-button type="primary" plain @click="createDialogVisible = true">新建项目</el-button>
-      </div>
+  <div class="agent-workspace">
+    <!-- Left Context & Project Sidebar -->
+    <AgentSidebar
+      :projects="projects"
+      :current-project-id="currentProjectId"
+      :materials="materials"
+      v-model:bound-material-ids="boundMaterialIds"
+      :sse-connected="sseConnected"
+      :system-info="systemInfo"
+      :active-parse-task="activeParseTask"
+      :task-events="taskEvents"
+      @switch-project="handleProjectSwitch"
+      @open-create-project="createDialogVisible = true"
+      @material-uploaded="loadMaterials"
+      @open-knowledge-pane="openArtifactMode('knowledge')"
+    />
 
-      <div class="bar-right">
-        <el-tag :type="sseConnected ? 'success' : 'danger'" effect="plain">
-          SSE: {{ sseConnected ? '已连接' : '未连接' }}
-        </el-tag>
-        <el-tag v-if="systemInfo" :type="systemInfo.mockFlags?.appAiMock ? 'warning' : 'success'" effect="plain">
-          AI: {{ systemInfo.mockFlags?.appAiMock ? 'Mock 模式' : systemInfo.chatModel }}
-        </el-tag>
-        <el-link href="http://localhost:8080/swagger-ui.html" target="_blank" type="primary">
-          Swagger 文档
-        </el-link>
-      </div>
-    </el-header>
+    <!-- Empty Project Fallback -->
+    <main v-if="!currentProjectId" class="empty-shell">
+      <el-empty description="请先在左侧选择或新建一个备课项目">
+        <el-button type="primary" @click="createDialogVisible = true">新建备课项目</el-button>
+      </el-empty>
+    </main>
 
-    <el-main class="main-body">
-      <el-alert
-        v-if="latestTaskEvent"
-        :title="`[SSE 实时推送] 任务 ${latestTaskEvent.taskType} (${latestTaskEvent.status}) · ${latestTaskEvent.progress}% — ${latestTaskEvent.message}`"
-        :type="alertType(latestTaskEvent.status)"
-        :closable="true"
-        show-icon
-        style="margin-bottom: 12px"
+    <!-- Center Conversational Agent Stream + Right Live Artifact Canvas -->
+    <template v-else>
+      <AgentChatPane
+        :project-id="currentProjectId"
+        :materials="materials"
+        v-model:bound-material-ids="boundMaterialIds"
+        :latest-task-event="latestTaskEvent"
+        :canvas-visible="canvasVisible"
+        @lesson-generated="handleLessonGenerated"
+        @open-version="handleOpenVersion"
+        @toggle-canvas="canvasVisible = !canvasVisible"
+        @open-knowledge-pane="openArtifactMode('knowledge')"
       />
 
-      <el-empty v-if="!currentProjectId" description="请先在顶部选择或新建一个备课项目" />
+      <ArtifactCanvasPane
+        v-show="canvasVisible"
+        ref="artifactPaneRef"
+        :project-id="currentProjectId"
+        v-model:mode="artifactMode"
+        :materials="materials"
+        @refresh-materials="loadMaterials"
+      />
+    </template>
 
-      <el-tabs v-else v-model="activeTab" type="border-card">
-        <el-tab-pane label="1. 资料管理区" name="materials">
-          <MaterialsTab
-            :project-id="currentProjectId"
-            :latest-task-event="latestTaskEvent"
-            @materials-updated="handleMaterialsUpdated"
-          />
-        </el-tab-pane>
-
-        <el-tab-pane label="2. 对话与备课编排区" name="chat">
-          <ChatOrchestrationTab
-            :project-id="currentProjectId"
-            :materials="materials"
-            :latest-task-event="latestTaskEvent"
-            @lesson-generated="handleLessonGenerated"
-          />
-        </el-tab-pane>
-
-        <el-tab-pane label="3. 课时预览、修改与导出区" name="lesson">
-          <LessonPreviewTab
-            ref="lessonTabRef"
-            :project-id="currentProjectId"
-            :latest-task-event="latestTaskEvent"
-            @version-selected="handleVersionSelected"
-          />
-        </el-tab-pane>
-
-        <el-tab-pane label="4. 代码互动调试区" name="sandbox">
-          <CodeSandboxTab
-            :project-id="currentProjectId"
-            :current-version-id="currentVersionId"
-            :current-snapshot="currentSnapshot"
-          />
-        </el-tab-pane>
-      </el-tabs>
-    </el-main>
-
+    <!-- Create Project Dialog -->
     <el-dialog v-model="createDialogVisible" title="新建备课项目" width="420px">
-      <el-form :model="newProjectForm" label-width="80px">
+      <el-form :model="newProjectForm" label-position="top">
         <el-form-item label="项目名称" required>
-          <el-input v-model="newProjectForm.name" placeholder="例如：数据结构 - 二叉树遍历" />
+          <el-input v-model="newProjectForm.name" placeholder="例如：数据结构 - 单链表与二叉树专题" />
         </el-form-item>
         <el-form-item label="所属学科" required>
           <el-input v-model="newProjectForm.subject" placeholder="例如：计算机科学与技术" />
@@ -92,31 +59,34 @@
       </el-form>
       <template #footer>
         <el-button @click="createDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="creatingProject" @click="submitCreateProject">创建</el-button>
+        <el-button type="primary" :loading="creatingProject" @click="submitCreateProject">创建项目</el-button>
       </template>
     </el-dialog>
-  </el-container>
+  </div>
 </template>
 
 <script setup>
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { projectApi, systemApi } from './api/endpoints'
-import MaterialsTab from './views/MaterialsTab.vue'
-import ChatOrchestrationTab from './views/ChatOrchestrationTab.vue'
-import LessonPreviewTab from './views/LessonPreviewTab.vue'
-import CodeSandboxTab from './views/CodeSandboxTab.vue'
+import { materialApi, projectApi, systemApi } from './api/endpoints'
+import AgentSidebar from './components/AgentSidebar.vue'
+import AgentChatPane from './components/AgentChatPane.vue'
+import ArtifactCanvasPane from './components/ArtifactCanvasPane.vue'
 
 const projects = ref([])
 const currentProjectId = ref('')
-const activeTab = ref('materials')
+const materials = ref([])
+const boundMaterialIds = ref([])
 const systemInfo = ref(null)
+
 const sseConnected = ref(false)
 const latestTaskEvent = ref(null)
-const materials = ref([])
-const currentVersionId = ref('')
-const currentSnapshot = ref(null)
-const lessonTabRef = ref(null)
+const activeParseTask = ref(null)
+const taskEvents = ref([])
+
+const canvasVisible = ref(true)
+const artifactMode = ref('canvas')
+const artifactPaneRef = ref(null)
 
 const createDialogVisible = ref(false)
 const creatingProject = ref(false)
@@ -124,10 +94,17 @@ const newProjectForm = reactive({ name: '', subject: '' })
 
 let eventSource = null
 
-function alertType(status) {
-  if (status === 'SUCCEEDED') return 'success'
-  if (status === 'FAILED') return 'error'
-  return 'info'
+function openArtifactMode(mode) {
+  canvasVisible.value = true
+  artifactMode.value = mode
+}
+
+function disconnectSse() {
+  if (eventSource) {
+    eventSource.close()
+    eventSource = null
+  }
+  sseConnected.value = false
 }
 
 function connectProjectSse(projectId) {
@@ -143,7 +120,18 @@ function connectProjectSse(projectId) {
 
   eventSource.addEventListener('task_update', (evt) => {
     try {
-      latestTaskEvent.value = JSON.parse(evt.data)
+      const data = JSON.parse(evt.data)
+      latestTaskEvent.value = data
+      taskEvents.value.unshift(data)
+      if (taskEvents.value.length > 20) {
+        taskEvents.value.pop()
+      }
+      if (data.taskType === 'PARSE') {
+        activeParseTask.value = data
+        if (data.status === 'SUCCEEDED' || data.status === 'FAILED' || data.status === 'RUNNING') {
+          loadMaterials()
+        }
+      }
     } catch {
       // ignore malformed event
     }
@@ -158,57 +146,65 @@ function connectProjectSse(projectId) {
   }
 }
 
-function disconnectSse() {
-  if (eventSource) {
-    eventSource.close()
-    eventSource = null
-  }
-  sseConnected.value = false
-}
-
 async function loadProjects() {
   const list = await projectApi.list()
   projects.value = list || []
   if (projects.value.length > 0 && !currentProjectId.value) {
     currentProjectId.value = projects.value[0].projectId
-    connectProjectSse(currentProjectId.value)
+    await onProjectActivated(currentProjectId.value)
   }
+}
+
+async function loadMaterials() {
+  if (!currentProjectId.value) return
+  const list = await materialApi.list(currentProjectId.value)
+  materials.value = list || []
+  // Clean up bound IDs that no longer exist
+  const validIds = new Set(materials.value.map((m) => m.materialId))
+  boundMaterialIds.value = boundMaterialIds.value.filter((id) => validIds.has(id))
 }
 
 async function loadSystemInfo() {
   try {
     systemInfo.value = await systemApi.info()
   } catch {
-    // ignore if backend starting
+    // ignore
   }
 }
 
-function handleProjectSwitch(projectId) {
+async function onProjectActivated(projectId) {
   latestTaskEvent.value = null
-  currentVersionId.value = ''
-  currentSnapshot.value = null
+  activeParseTask.value = null
+  taskEvents.value = []
+  boundMaterialIds.value = []
   connectProjectSse(projectId)
+  await loadMaterials()
 }
 
-function handleMaterialsUpdated(list) {
-  materials.value = list || []
-}
-
-function handleVersionSelected({ versionId, snapshot }) {
-  currentVersionId.value = versionId || ''
-  currentSnapshot.value = snapshot || null
+async function handleProjectSwitch(projectId) {
+  currentProjectId.value = projectId
+  await onProjectActivated(projectId)
 }
 
 function handleLessonGenerated(payload) {
-  activeTab.value = 'lesson'
-  if (lessonTabRef.value?.refreshVersions) {
-    lessonTabRef.value.refreshVersions(payload?.versionId)
+  canvasVisible.value = true
+  artifactMode.value = 'canvas'
+  if (artifactPaneRef.value?.refreshVersions) {
+    artifactPaneRef.value.refreshVersions(payload?.versionId)
+  }
+}
+
+function handleOpenVersion(versionId) {
+  canvasVisible.value = true
+  artifactMode.value = 'canvas'
+  if (artifactPaneRef.value?.refreshVersions) {
+    artifactPaneRef.value.refreshVersions(versionId)
   }
 }
 
 async function submitCreateProject() {
   if (!newProjectForm.name.trim() || !newProjectForm.subject.trim()) {
-    ElMessage.warning('请填写项目名称和所属学科')
+    ElMessage.warning('请填写项目名称与所属学科')
     return
   }
   creatingProject.value = true
@@ -222,8 +218,7 @@ async function submitCreateProject() {
     newProjectForm.name = ''
     newProjectForm.subject = ''
     await loadProjects()
-    currentProjectId.value = created.projectId
-    handleProjectSwitch(created.projectId)
+    await handleProjectSwitch(created.projectId)
   } finally {
     creatingProject.value = false
   }
@@ -239,29 +234,18 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.workbench-root {
-  min-height: 100vh;
-  background: #f5f7fa;
+.agent-workspace {
+  display: flex;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--agent-bg);
 }
-.top-bar {
+
+.empty-shell {
+  flex: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  background: #ffffff;
-  border-bottom: 1px solid #e4e7ed;
-  padding: 0 20px;
-}
-.bar-left,
-.bar-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.brand {
-  font-size: 16px;
-  color: #303133;
-}
-.main-body {
-  padding: 16px 20px;
+  justify-content: center;
 }
 </style>
