@@ -6,10 +6,16 @@
         <el-option v-for="block in codeBlocks" :key="block.blockId"
           :label="`${block.blockId} · ${block.title}`" :value="block.blockId" />
       </el-select>
+      <el-select v-if="variants.length" v-model="variantIndex" size="small" class="code-select"
+        aria-label="代码变体" :teleported="false" :disabled="busy">
+        <el-option label="基准代码" :value="-1" />
+        <el-option v-for="(option, index) in variants" :key="option.variantId || index" :value="index"
+          :label="option.label || '变体 ' + (index + 1)" />
+      </el-select>
       <el-button type="primary" size="small" :loading="starting" :disabled="!selectedBlock || busy || !!sessionId"
-        @click="startDebugSession">启动沙箱</el-button>
+        @click="startDebugSession()">启动沙箱</el-button>
       <div class="debug-controls">
-        <el-button v-for="action in commands" :key="action.command" size="small"
+        <el-button v-for="action in debugCommands" :key="action.command" size="small"
           :loading="pendingCommand === action.command" :disabled="!sessionId || busy"
           @click="sendDebugCmd(action.command)">{{ action.label }}</el-button>
         <el-button size="small" :loading="closing" :disabled="!sessionId || busy"
@@ -24,11 +30,15 @@
       <span v-if="streamError" class="stream-error">调试事件流连接异常</span>
     </div>
     <p class="debug-message">{{ debugLastMsg || '点击行号设置断点。启动沙箱后，即可运行或单步执行。' }}</p>
+    <p v-if="variant?.changedSummary || variant?.expectedDiffNote" class="debug-message">
+      {{ [variant.changedSummary, variant.expectedDiffNote].filter(Boolean).join(' · ') }}
+    </p>
 
     <div class="code-stage" :aria-busy="pendingCommand === 'SET_BREAKPOINT'">
       <p v-if="!codeLines.length" class="placeholder">当前版本没有可调试的代码块。</p>
       <div v-else class="code-viewer">
-        <div v-for="(line, index) in codeLines" :key="index" class="code-line" :class="{ paused: currentLine === index + 1 }">
+        <div v-for="(line, index) in codeLines" :key="index" class="code-line"
+          :class="{ paused: currentLine === index + 1, 'is-modified': modifiedLines.has(index + 1) }">
           <button type="button" class="gutter-btn" :aria-pressed="breakpoints.includes(index + 1)"
             :aria-label="`第 ${index + 1} 行断点`" :aria-disabled="busy" @click="toggleBreakpoint(index + 1)">
             <span v-if="breakpoints.includes(index + 1)" class="bp-dot" aria-hidden="true">●</span>
@@ -48,8 +58,9 @@
         </header>
         <pre v-if="rawLocals">{{ JSON.stringify(debugLocals, null, 2) }}</pre>
         <dl v-else-if="localEntries.length" class="local-list">
-          <div v-for="[name, value] in localEntries" :key="name">
-            <dt>{{ name }}</dt><dd>{{ JSON.stringify(value) }}</dd>
+          <div v-for="row in localEntries" :key="row.key" :class="{ 'is-changed': row.changed }">
+            <dt>{{ row.key }}</dt>
+            <dd>{{ row.changed && !row.added ? formatLocal(row.prevValue) + ' → ' : '' }}{{ formatLocal(row.value) }}</dd>
           </div>
         </dl>
         <p v-else class="placeholder">暂停执行后，局部变量会显示在这里。</p>
@@ -66,10 +77,9 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
-import { buildSandboxEventsUrl, sandboxApi } from '../../api/endpoints'
-import { useEventStream } from '../../composables/useEventStream'
+import { computed, ref, watch } from 'vue'
+import { debugCommands, useDebugSession } from '../../composables/useDebugSession'
+import { computeLocalsDiff, formatLocal } from '../../kernel/lessonKernel'
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -78,155 +88,27 @@ const props = defineProps({
   selectedCodeBlockId: { type: String, required: true },
 })
 const emit = defineEmits(['update:selectedCodeBlockId'])
-const { connect, disconnect, error: streamError } = useEventStream()
-const commands = [
-  { command: 'RUN', label: '运行' },
-  { command: 'STEP', label: '单步' },
-  { command: 'CONTINUE', label: '继续' },
-]
-const sessionId = ref('')
-const debugStatus = ref('IDLE')
-const debugSourceCode = ref('')
-const breakpoints = ref([3])
-const currentLine = ref(null)
-const debugLocals = ref({})
-const debugStdout = ref('')
-const debugLastMsg = ref('')
-const starting = ref(false)
-const closing = ref(false)
-const pendingCommand = ref('')
+const selectedBlock = computed(() => props.codeBlocks.find((block) => block.blockId === props.selectedCodeBlockId))
+const variants = computed(() => (selectedBlock.value?.codePayload?.variants || []).filter((option) => option?.sourceCode?.trim()))
+const variantIndex = ref(-1)
+const variant = computed(() => variants.value[variantIndex.value])
+const modifiedLines = computed(() => new Set(variant.value?.modifiedLines))
 const rawLocals = ref(false)
 const terminal = ref(null)
-let contextRevision = 0
-
-const busy = computed(() => starting.value || closing.value || Boolean(pendingCommand.value))
-const selectedBlock = computed(() => props.codeBlocks.find((block) => block.blockId === props.selectedCodeBlockId))
-const codeLines = computed(() => {
-  const source = debugSourceCode.value || selectedBlock.value?.codePayload?.sourceCode
-  return source ? source.split(/\r?\n/) : []
-})
-const localEntries = computed(() => Object.entries(debugLocals.value))
-
+const { sessionId, debugStatus, breakpoints, currentLine, debugLocals, beforeLocals, debugStdout, debugLastMsg,
+  starting, closing, pendingCommand, streamError, busy, codeLines, startDebugSession, sendDebugCmd, toggleBreakpoint,
+  stopAndCloseDebug } = useDebugSession(() => ({
+  projectId: props.projectId,
+  versionId: props.versionId,
+  blockId: props.selectedCodeBlockId,
+  payload: selectedBlock.value?.codePayload,
+  variant: variant.value,
+}))
+const localEntries = computed(() => computeLocalsDiff(beforeLocals.value, debugLocals.value))
+watch(selectedBlock, () => { variantIndex.value = -1 }, { flush: 'sync' })
 watch(debugStdout, () => {
   if (terminal.value) terminal.value.scrollTop = terminal.value.scrollHeight
 }, { flush: 'post' })
-
-function receiveDebugEvent(event) {
-  try {
-    const data = JSON.parse(event.data)
-    debugStatus.value = data.eventType
-    currentLine.value = data.currentLine
-    debugLocals.value = data.locals || {}
-    if (data.stdoutDelta) debugStdout.value += data.stdoutDelta
-    debugLastMsg.value = data.message || ''
-  } catch (error) {
-    console.warn('读取调试事件失败', error)
-  }
-}
-
-async function startDebugSession() {
-  if (!props.versionId || !selectedBlock.value || busy.value || sessionId.value) return
-  const revision = contextRevision
-  starting.value = true
-  try {
-    const session = await sandboxApi.createSession({
-      versionId: props.versionId,
-      codeBlockId: props.selectedCodeBlockId,
-    })
-    if (revision !== contextRevision) {
-      await closeRemoteSession(session.sessionId)
-      return
-    }
-    sessionId.value = session.sessionId
-    debugSourceCode.value = session.sourceCode || ''
-    debugStatus.value = session.status || 'READY'
-    currentLine.value = null
-    debugLocals.value = {}
-    debugStdout.value = ''
-    debugLastMsg.value = '沙箱已就绪，可以运行或单步执行。'
-    connect(buildSandboxEventsUrl(session.sessionId), { debug_event: receiveDebugEvent })
-    if (breakpoints.value.length) await sendDebugCmd('SET_BREAKPOINT')
-    if (revision === contextRevision) ElMessage.success(`代码沙箱已启动 · ${session.sessionId}`)
-  } catch (error) {
-    console.warn('启动代码沙箱失败', error)
-  } finally {
-    starting.value = false
-  }
-}
-
-async function toggleBreakpoint(lineNo) {
-  if (busy.value) return
-  const previous = breakpoints.value
-  breakpoints.value = previous.includes(lineNo)
-    ? previous.filter((line) => line !== lineNo)
-    : [...previous, lineNo].sort((a, b) => a - b)
-  if (!sessionId.value) return
-  const revision = contextRevision
-  try {
-    await sendDebugCmd('SET_BREAKPOINT', true)
-  } catch (error) {
-    if (revision === contextRevision) breakpoints.value = previous
-    console.warn('更新沙箱断点失败', error)
-  }
-}
-
-async function sendDebugCmd(command, propagateError = false) {
-  const id = sessionId.value
-  if (!id || pendingCommand.value || closing.value) return
-  pendingCommand.value = command
-  try {
-    const ack = await sandboxApi.sendCommand(id, {
-      command,
-      breakpoints: command === 'SET_BREAKPOINT' ? [...breakpoints.value] : undefined,
-    })
-    if (id === sessionId.value && ack?.sessionStatus) debugStatus.value = ack.sessionStatus
-  } catch (error) {
-    if (propagateError) throw error
-    console.warn('执行沙箱指令失败', error)
-  } finally {
-    pendingCommand.value = ''
-  }
-}
-
-async function closeRemoteSession(id) {
-  try {
-    await sandboxApi.sendCommand(id, { command: 'STOP' })
-  } catch (error) {
-    console.warn('停止沙箱执行失败', error)
-  }
-  await sandboxApi.closeSession(id)
-}
-
-async function stopAndCloseDebug() {
-  const id = sessionId.value
-  disconnect()
-  sessionId.value = ''
-  currentLine.value = null
-  if (!id) return
-  closing.value = true
-  debugStatus.value = 'STOPPED'
-  try {
-    await closeRemoteSession(id)
-  } catch (error) {
-    console.warn('关闭沙箱会话失败', error)
-  } finally {
-    closing.value = false
-  }
-}
-
-function resetDebugContext() {
-  ++contextRevision
-  stopAndCloseDebug()
-  debugSourceCode.value = ''
-  debugStatus.value = 'IDLE'
-  debugLocals.value = {}
-  debugStdout.value = ''
-  debugLastMsg.value = ''
-  breakpoints.value = [3]
-}
-
-watch([() => props.projectId, () => props.versionId, () => props.selectedCodeBlockId], resetDebugContext)
-onBeforeUnmount(resetDebugContext)
 </script>
 
 <style scoped>
@@ -361,5 +243,7 @@ onBeforeUnmount(resetDebugContext)
 .local-list div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; }
 .local-list dt { color: var(--ide-accent); }
 .local-list dt, .local-list dd { margin: 0; overflow-wrap: anywhere; }
+.local-list .is-changed { box-shadow: inset 2px 0 var(--ide-accent); padding-inline-start: 5px; }
+.code-line.is-modified:not(.paused) { background: #493926; color: #ffe0a4; }
 .placeholder { margin: 0; padding: 12px; color: var(--ide-muted); font-size: 12px; }
 </style>

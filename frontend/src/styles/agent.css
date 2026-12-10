@@ -46,6 +46,10 @@
   }
 
   .el-segmented {
+    --el-segmented-color: var(--text-secondary);
+    --el-segmented-bg-color: var(--bg-subtle);
+    --el-segmented-item-hover-color: var(--text-primary);
+    --el-segmented-item-hover-bg-color: var(--bg-elevated);
     --el-segmented-item-selected-color: var(--accent-contrast);
     --el-segmented-item-selected-bg-color: var(--accent);
   }
@@ -159,4 +163,62 @@
     .tone-label, .live-dot, .md-code { border: 1px solid CanvasText; }
     .el-progress-bar__inner { forced-color-adjust: none; background: Highlight; }
   }
+}
+
+@layer components {
+  .eyebrow, .sec-no { font: 700 0.72rem/1.4 var(--font-mono); letter-spacing: 0.11em; text-transform: uppercase; }
+  .lab-btn {
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: 600 0.82rem var(--font-sans);
+    box-shadow: 0 3px 0 var(--btn-drop);
+    transition: transform 120ms, box-shadow 120ms;
+    cursor: pointer;
+  }
+  .lab-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 0 var(--btn-drop); }
+  .lab-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 var(--btn-drop); }
+  .lab-btn:disabled { cursor: default; opacity: 0.6; }
+  .lab-btn.lab-primary { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); }
+}
+
+@media print {
+  @page { margin: 14mm; }
+
+  html:is([data-print-lesson], :has(.lesson-view:not([hidden]))),
+  html:is([data-print-lesson], :has(.lesson-view:not([hidden]))) body {
+    color-scheme: light;
+    background: #fff !important;
+    color: #000 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  html:is([data-print-lesson], :has(.lesson-view:not([hidden]))) :is(#app, .agent-workspace, .work-area, .canvas-column,
+    .artifact-pane, .pane-body:has(.lesson-view), .lesson-stage, .lesson-content) {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    transform: none !important;
+    overflow: visible !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  html:is([data-print-lesson], :has(.lesson-view:not([hidden]))) :is(.workspace-sidebar, .chat-pane, .split-resizer, .canvas-drawer-header,
+    .artifact-header, .lesson-stage > .toolbar, .pane-body:not(:has(.lesson-view)), .workspace-scrim, .lab-controls,
+    .el-overlay, .md-code-header button) {
+    display: none !important;
+  }
+
+  .lesson-view :is(.md-code, .md-code-header, pre, code) { color: #000 !important; background: #fff !important; }
+  .lesson-view pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 }

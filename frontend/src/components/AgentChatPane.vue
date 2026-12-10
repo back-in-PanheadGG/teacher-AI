@@ -39,6 +39,8 @@
         </div>
         <h1>今天想备哪一节互动课？</h1>
         <p class="welcome-intro">告诉我课题、授课对象与时长，也可以引用课件或上传语音。我会先和你确认教学意图，再编排互动课时。</p>
+        <button type="button" class="lab-btn lab-primary welcome-course-starter" :disabled="sending || transcribing"
+          @click="emit('open-course-starter')">新课向导</button>
         <div class="starter-grid">
           <button
             v-for="(prompt, index) in STARTER_PROMPTS"
@@ -92,6 +94,9 @@
             <div><dt>授课对象</dt><dd :class="{ missing: !intent.targetAudience }">{{ intent.targetAudience || '待补充' }}</dd></div>
             <div><dt>课时时长</dt><dd :class="{ missing: !intent.durationMinutes }">{{ intent.durationMinutes ? intent.durationMinutes + ' 分钟' : '待补充' }}</dd></div>
             <div><dt>代码互动</dt><dd>{{ intent.needCodeDemo ? '包含可调试代码块' : '纯讲义模式' }}</dd></div>
+            <div v-if="intent.priorKnowledge"><dt>学生起点</dt><dd>{{ intent.priorKnowledge }}</dd></div>
+            <div v-if="intent.painPoint"><dt>课堂易错点</dt><dd>{{ intent.painPoint }}</dd></div>
+            <div v-if="intent.expectedOutcome"><dt>预期学习成果</dt><dd>{{ intent.expectedOutcome }}</dd></div>
           </dl>
           <div v-if="intent.keyPoints?.length" class="key-points">
             <span>核心知识点</span>
@@ -205,6 +210,7 @@ import { ChatDotRound, FolderOpened, Menu, Microphone, Monitor, Position } from 
 import { audioApi, chatApi } from '../api/endpoints'
 import { AUDIO_ACCEPT, PIPELINE_STEPS, SESSION_STATUS_META, STARTER_PROMPTS } from '../constants/workspace'
 import { renderMarkdown } from '../utils/markdown'
+import { copyCode } from '../utils/copyCode'
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -221,6 +227,7 @@ const emit = defineEmits([
   'toggle-canvas',
   'open-knowledge-pane',
   'open-mobile-sidebar',
+  'open-course-starter',
 ])
 
 const scrollAreaRef = ref(null)
@@ -340,9 +347,18 @@ async function handleAudioUpload({ file, onError }) {
 
 async function sendChat() {
   const content = inputText.value.trim()
-  if (!content || sending.value || transcribing.value) return
+  const sent = await sendChatMessage(content, lastInputType.value)
+  if (sent && inputText.value.trim() === content) {
+    inputText.value = ''
+    lastInputType.value = 'TEXT'
+  }
+}
+
+async function sendChatMessage(content, inputType = 'TEXT') {
+  if (!content || sending.value || transcribing.value || generating.value) return false
   const revision = projectRevision
-  const payload = { content, inputType: lastInputType.value, boundMaterialIds: props.boundMaterialIds }
+  const payload = { content, inputType, boundMaterialIds: props.boundMaterialIds }
+  let sent = false
   sending.value = true
   scrollToBottom()
 
@@ -353,8 +369,7 @@ async function sendChat() {
     const reply = await chatApi.sendMessage(id, payload)
     if (revision !== projectRevision) return
 
-    inputText.value = ''
-    lastInputType.value = 'TEXT'
+    sent = true
     intent.value = reply.intent
     missingFields.value = reply.missingFields || []
     canGenerate.value = Boolean(reply.canGenerate)
@@ -369,7 +384,10 @@ async function sendChat() {
       scrollToBottom()
     }
   }
+  return sent
 }
+
+defineExpose({ sendCourseStarter: sendChatMessage })
 
 async function triggerGenerate() {
   if (!sessionId.value || !canGenerate.value || generating.value || sending.value) return
@@ -393,31 +411,6 @@ async function triggerGenerate() {
 function formatTime(value) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-}
-
-async function copyCode(event) {
-  const button = event.target.closest('[data-copy-code]')
-  if (!button) return
-  const code = button.closest('.md-code').querySelector('pre code').textContent
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(code)
-    } else {
-      const selection = window.getSelection()
-      const range = document.createRange()
-      range.selectNodeContents(button.closest('.md-code').querySelector('pre code'))
-      selection.removeAllRanges()
-      selection.addRange(range)
-      try {
-        if (!document.execCommand('copy')) throw new Error('Clipboard unavailable')
-      } finally {
-        selection.removeAllRanges()
-      }
-    }
-    ElMessage.success('已复制代码')
-  } catch {
-    ElMessage.warning('无法复制代码，请手动选择并复制')
-  }
 }
 
 watch(() => props.projectId, () => {
@@ -521,6 +514,7 @@ onBeforeUnmount(() => {
 .welcome-intro { max-width: 420px; margin: 13px auto 27px; color: var(--text-secondary); font-size: 13px; line-height: 1.75; }
 
 .starter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.welcome-course-starter { margin-bottom: 12px; }
 .starter-card {
   display: flex;
   flex-direction: column;

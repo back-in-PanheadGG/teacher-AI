@@ -33,6 +33,7 @@
           @close-mobile-sidebar="sidebarOpen = false"
           @switch-project="handleProjectSwitch"
           @open-create-project="openCreateDialog"
+          @open-course-starter="openCourseStarter"
           @material-uploaded="loadMaterials"
           @open-knowledge-pane="openArtifactMode('knowledge')"
         />
@@ -57,6 +58,7 @@
       <template v-else>
         <AgentChatPane
           :key="currentProjectId"
+          ref="chatPaneRef"
           :project-id="currentProjectId"
           :materials="materials"
           v-model:bound-material-ids="boundMaterialIds"
@@ -68,6 +70,7 @@
           @toggle-canvas="canvasVisible = !canvasVisible"
           @open-knowledge-pane="openArtifactMode('knowledge')"
           @open-mobile-sidebar="sidebarOpen = true"
+          @open-course-starter="openCourseStarter"
         />
 
         <div
@@ -112,6 +115,8 @@
               v-show="canvasVisible"
               ref="artifactPaneRef"
               :project-id="currentProjectId"
+              :subject="currentProjectSubject"
+              :visible="canvasVisible"
               v-model:mode="artifactMode"
               :materials="materials"
               @refresh-materials="loadMaterials"
@@ -135,6 +140,8 @@
         <el-button type="primary" native-type="submit" form="create-project-form" :loading="creatingProject">创建项目</el-button>
       </template>
     </el-dialog>
+    <CourseStarterModal v-model="courseStarterVisible" :project-id="currentProjectId" :busy="startingCourse"
+      @start="startCourse" />
   </div>
 </template>
 
@@ -146,6 +153,7 @@ import { buildProjectEventsUrl, materialApi, projectApi, systemApi } from './api
 import AgentSidebar from './components/AgentSidebar.vue'
 import AgentChatPane from './components/AgentChatPane.vue'
 import ArtifactCanvasPane from './components/ArtifactCanvasPane.vue'
+import CourseStarterModal from './components/CourseStarterModal.vue'
 import { useEventStream } from './composables/useEventStream'
 import { MAX_TASK_EVENTS } from './constants/workspace'
 
@@ -156,6 +164,11 @@ const mobileQuery = window.matchMedia('(width < 1024px)')
 
 const projects = ref([])
 const currentProjectId = ref('')
+const currentProjectSubject = computed(() =>
+  projects.value.find((project) => project.projectId === currentProjectId.value)?.subject || '')
+const chatPaneRef = ref(null)
+const courseStarterVisible = ref(false)
+const startingCourse = ref(false)
 const materials = ref([])
 const boundMaterialIds = ref([])
 const systemInfo = ref(null)
@@ -197,6 +210,7 @@ const creatingProject = ref(false)
 const newProjectForm = reactive({ name: '', subject: '' })
 
 function syncScreen(event) {
+  if (window.matchMedia('print').matches) return
   narrowScreen.value = event.matches
   if (!event.matches) {
     sidebarOpen.value = false
@@ -355,6 +369,24 @@ async function handleOpenVersion(versionId) {
 function openCreateDialog() {
   createDialogVisible.value = true
   sidebarOpen.value = false
+}
+
+function openCourseStarter() {
+  if (!currentProjectId.value) return
+  sidebarOpen.value = false
+  courseStarterVisible.value = true
+}
+
+async function startCourse(instruction) {
+  if (startingCourse.value || !chatPaneRef.value) return
+  startingCourse.value = true
+  try {
+    const sent = await chatPaneRef.value.sendCourseStarter(instruction)
+    if (sent) courseStarterVisible.value = false
+    else ElMessage.warning('暂时无法发送备课指令，请稍后重试。')
+  } finally {
+    startingCourse.value = false
+  }
 }
 
 async function submitCreateProject() {

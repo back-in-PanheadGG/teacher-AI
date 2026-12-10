@@ -24,6 +24,10 @@
       role="tabpanel" :aria-labelledby="`${tabId}-canvas`">
       <LessonCanvasView
         :key="projectId"
+        :project-id="projectId"
+        :subject="subject"
+        :materials="materials"
+        :active="mode === 'canvas' && visible"
         :versions="versions"
         :selected-version-id="selectedVersionId"
         :current-version-no="currentVersionNo"
@@ -55,12 +59,15 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue'
 import { lessonApi } from '../api/endpoints'
+import { useRevisionGuard } from '../composables/useRevisionGuard'
 import LessonCanvasView from './artifact/LessonCanvasView.vue'
 import CodeSandboxView from './artifact/CodeSandboxView.vue'
 import KnowledgeBaseView from './artifact/KnowledgeBaseView.vue'
 
 const props = defineProps({
   projectId: { type: String, required: true },
+  subject: { type: String, default: '' },
+  visible: { type: Boolean, default: true },
   mode: { type: String, default: 'canvas' },
   materials: { type: Array, default: () => [] },
 })
@@ -72,8 +79,8 @@ const snapshot = ref(null)
 const loadingVersions = ref(false)
 const loadingSnapshot = ref(false)
 const selectedCodeBlockId = ref('')
-let versionsRequest = 0
-let snapshotRequest = 0
+const versionsGuard = useRevisionGuard()
+const snapshotGuard = useRevisionGuard()
 
 const currentVersionNo = computed(() => snapshot.value?.versionNo ??
   versions.value.find((version) => version.versionId === selectedVersionId.value)?.versionNo)
@@ -97,25 +104,25 @@ function switchTab(event) {
 }
 
 async function refreshVersions(preferVersionId = '') {
-  const request = ++versionsRequest
+  const request = versionsGuard.next()
   const projectId = props.projectId
   if (!projectId) return
   loadingVersions.value = true
   try {
     const list = await lessonApi.listVersions(projectId)
-    if (request !== versionsRequest || projectId !== props.projectId) return
+    if (!versionsGuard.isCurrent(request) || projectId !== props.projectId) return
     versions.value = list || []
     const target = versions.value.find((version) => version.versionId === preferVersionId) || versions.value[0]
     await loadSnapshot(target?.versionId || '')
   } catch (error) {
     console.warn('刷新课时版本失败', error)
   } finally {
-    if (request === versionsRequest) loadingVersions.value = false
+    if (versionsGuard.isCurrent(request)) loadingVersions.value = false
   }
 }
 
 async function loadSnapshot(versionId) {
-  const request = ++snapshotRequest
+  const request = snapshotGuard.next()
   const projectId = props.projectId
   if (selectedVersionId.value !== versionId || !versionId) snapshot.value = null
   selectedVersionId.value = versionId
@@ -123,11 +130,11 @@ async function loadSnapshot(versionId) {
   if (!versionId) return
   try {
     const data = await lessonApi.getVersion(versionId)
-    if (request === snapshotRequest && projectId === props.projectId) snapshot.value = data
+    if (snapshotGuard.isCurrent(request) && projectId === props.projectId) snapshot.value = data
   } catch (error) {
     console.warn('加载课时快照失败', error)
   } finally {
-    if (request === snapshotRequest) loadingSnapshot.value = false
+    if (snapshotGuard.isCurrent(request)) loadingSnapshot.value = false
   }
 }
 
@@ -137,7 +144,8 @@ function jumpToSandbox(blockId) {
 }
 
 watch(() => props.projectId, () => {
-  ++snapshotRequest
+  versionsGuard.invalidate()
+  snapshotGuard.invalidate()
   versions.value = []
   selectedVersionId.value = ''
   selectedCodeBlockId.value = ''

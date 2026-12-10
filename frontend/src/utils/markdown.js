@@ -4,22 +4,41 @@ function escapeHtml(text) {
   return text.replace(/[&<>"']/g, (char) => entities[char])
 }
 
-function renderInline(text) {
-  return text.replace(/`([^`]+)`|\*\*(.+?)\*\*|\*([^*]+)\*/g, (_, code, strong, emphasis) => {
-    if (code !== undefined) return `<code>${code}</code>`
-    if (strong !== undefined) return `<strong>${renderInline(strong)}</strong>`
-    return `<em>${emphasis}</em>`
-  })
-}
-
 const fence = /^ {0,3}(`{3,}|~{3,})[\t ]*(\S*)[^\n]*$/
 const heading = /^ {0,3}(#{1,3})\s+(.+)$/
 const listItem = /^ {0,3}([-+*]|\d+[.)])\s+(.+)$/
 const quote = /^ {0,3}&gt; ?(.*)$/
 const blockStarts = [fence, heading, listItem, quote]
 
-export function renderMarkdown(text) {
+function termDecorator(terms) {
+  if (!terms.length) return (text) => text
+  const indexes = new Map(terms.map(({ term }, index) => [escapeHtml(term), index]))
+  const alternatives = [...indexes.keys()].sort((a, b) => b.length - a.length)
+    .map((term) => term.replace(/[.*+?^$()|[\]\\]/g, '\\$&'))
+  const pattern = new RegExp([...alternatives, '&(?:amp|lt|gt|quot|#39);'].join('|'), 'g')
+  return (text) => text.replace(pattern, (term) => indexes.has(term)
+    ? '<button type="button" class="term" data-term-index="' + indexes.get(term) + '">' + term + '</button>'
+    : term)
+}
+
+export function renderMarkdown(text, terms = []) {
   if (!text?.trim()) return ''
+
+  const decorate = termDecorator(terms)
+  function renderInline(line) {
+    const marks = /`([^`]+)`|\*\*(.+?)\*\*|\*([^*]+)\*/g
+    let result = ''
+    let end = 0
+    for (const token of line.matchAll(marks)) {
+      const [match, code, strong, emphasis] = token
+      result += decorate(line.slice(end, token.index))
+      if (code !== undefined) result += '<code>' + code + '</code>'
+      else if (strong !== undefined) result += '<strong>' + renderInline(strong) + '</strong>'
+      else result += '<em>' + decorate(emphasis) + '</em>'
+      end = token.index + match.length
+    }
+    return result + decorate(line.slice(end))
+  }
 
   const lines = escapeHtml(text).replace(/\r\n?/g, '\n').split('\n')
   const blocks = []

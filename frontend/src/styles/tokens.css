@@ -5,19 +5,26 @@
 @layer tokens {
   :root {
     color-scheme: light dark;
-    --bg-canvas: #F6F4EF;
-    --bg-sidebar: #EFECE5;
+    --bg-canvas: #F8F9F5;
+    --bg-sidebar: #FDFEFB;
     --bg-surface: #FFFFFF;
-    --bg-subtle: #EAE6DD;
-    --bg-elevated: #FFFDF9;
-    --border-subtle: rgba(28, 25, 23, 0.08);
-    --border-strong: rgba(28, 25, 23, 0.16);
-    --text-primary: #1C1917;
-    --text-secondary: #57534E;
-    --text-muted: #78716C;
-    --accent: #0F766E;
-    --accent-hover: #115E59;
-    --accent-soft: rgba(15, 118, 110, 0.10);
+    --bg-subtle: #EEF2E9;
+    --bg-elevated: #FDFEFB;
+    --border-subtle: #E0E6DC;
+    --border-strong: #C5D4CA;
+    --text-primary: #203B32;
+    --text-secondary: #53675D;
+    --text-muted: #65776C;
+    --accent: #267650;
+    --accent-hover: #205C40;
+    --accent-soft: #EAF2E5;
+    --accent-line: #A9D1BD;
+    --outcomes-bg: #284D39;
+    --term-bg: #14261E;
+    --stage-deep: #0D2A20;
+    --amber: #855619;
+    --danger: #A83E30;
+    --btn-drop: var(--border-strong);
     --accent-contrast: #FFFFFF;
     --accent-warm: #C2410C;
     --accent-warm-soft: rgba(194, 65, 12, 0.10);
@@ -46,7 +53,7 @@
     --agent-success: var(--status-success);
     --agent-warning: var(--status-warning);
     --agent-danger: var(--status-danger);
-    --agent-radius: 12px;
+    --agent-radius: 13px;
     --agent-shadow-sm: 0 1px 3px var(--shadow-color);
     --agent-shadow-md: 0 8px 24px var(--shadow-color);
 
@@ -115,6 +122,9 @@
         --accent-hover: #14B8A6;
         --accent-soft: rgba(45, 212, 191, 0.14);
         --accent-contrast: #042F2E;
+        --accent-line: #527763;
+        --amber: #FFD48A;
+        --danger: #FF9A8D;
         --accent-warm: #FB923C;
         --accent-warm-soft: rgba(251, 146, 60, 0.14);
         --status-success: #4ADE80;
@@ -143,6 +153,9 @@
       --accent-hover: #14B8A6;
       --accent-soft: rgba(45, 212, 191, 0.14);
       --accent-contrast: #042F2E;
+      --accent-line: #527763;
+      --amber: #FFD48A;
+      --danger: #FF9A8D;
       --accent-warm: #FB923C;
       --accent-warm-soft: rgba(251, 146, 60, 0.14);
       --status-success: #4ADE80;
@@ -158,20 +171,23 @@
 
   @supports (color: light-dark(white, black)) {
     :root {
-      --bg-canvas: light-dark(#F6F4EF, #141413);
-      --bg-sidebar: light-dark(#EFECE5, #1A1917);
+      --bg-canvas: light-dark(#F8F9F5, #141413);
+      --bg-sidebar: light-dark(#FDFEFB, #1A1917);
       --bg-surface: light-dark(#FFFFFF, #201F1D);
-      --bg-subtle: light-dark(#EAE6DD, #292724);
-      --bg-elevated: light-dark(#FFFDF9, #242320);
-      --border-subtle: light-dark(rgba(28, 25, 23, 0.08), rgba(245, 243, 238, 0.09));
-      --border-strong: light-dark(rgba(28, 25, 23, 0.16), rgba(245, 243, 238, 0.18));
-      --text-primary: light-dark(#1C1917, #F5F3EE);
-      --text-secondary: light-dark(#57534E, #B8B2A8);
-      --text-muted: light-dark(#78716C, #857F76);
-      --accent: light-dark(#0F766E, #2DD4BF);
-      --accent-hover: light-dark(#115E59, #14B8A6);
-      --accent-soft: light-dark(rgba(15, 118, 110, 0.10), rgba(45, 212, 191, 0.14));
+      --bg-subtle: light-dark(#EEF2E9, #292724);
+      --bg-elevated: light-dark(#FDFEFB, #242320);
+      --border-subtle: light-dark(#E0E6DC, rgba(245, 243, 238, 0.09));
+      --border-strong: light-dark(#C5D4CA, rgba(245, 243, 238, 0.18));
+      --text-primary: light-dark(#203B32, #F5F3EE);
+      --text-secondary: light-dark(#53675D, #B8B2A8);
+      --text-muted: light-dark(#65776C, #A09A90);
+      --accent: light-dark(#267650, #2DD4BF);
+      --accent-hover: light-dark(#205C40, #14B8A6);
+      --accent-soft: light-dark(#EAF2E5, rgba(45, 212, 191, 0.14));
       --accent-contrast: light-dark(#FFFFFF, #042F2E);
+      --accent-line: light-dark(#A9D1BD, #527763);
+      --amber: light-dark(#855619, #FFD48A);
+      --danger: light-dark(#A83E30, #FF9A8D);
       --accent-warm: light-dark(#C2410C, #FB923C);
       --accent-warm-soft: light-dark(rgba(194, 65, 12, 0.10), rgba(251, 146, 60, 0.14));
       --status-success: light-dark(#15803D, #4ADE80);

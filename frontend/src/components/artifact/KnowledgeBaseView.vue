@@ -56,6 +56,7 @@
 import { ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialApi } from '../../api/endpoints'
+import { useRevisionGuard } from '../../composables/useRevisionGuard'
 import { MATERIAL_ACCEPT, USAGE_TAG_OPTIONS } from '../../constants/workspace'
 
 const props = defineProps({
@@ -77,12 +78,12 @@ const selectedMaterialName = ref('')
 const chunks = ref([])
 const loadingChunks = ref(false)
 const chunkError = ref(false)
-let chunkRequest = 0
-let projectRevision = 0
+const chunkGuard = useRevisionGuard()
+const projectGuard = useRevisionGuard()
 
 watch(() => props.projectId, () => {
-  ++projectRevision
-  ++chunkRequest
+  projectGuard.invalidate()
+  chunkGuard.invalidate()
   chunkDrawerVisible.value = false
   loadingChunks.value = false
   chunks.value = []
@@ -90,12 +91,12 @@ watch(() => props.projectId, () => {
 
 async function handleKnowledgeUpload({ file }) {
   if (!props.projectId || uploadingMaterial.value) return
-  const revision = projectRevision
+  const revision = projectGuard.current()
   uploadingMaterial.value = true
   try {
     const res = await materialApi.upload(props.projectId, file, usageTag.value)
     ElMessage.success(`已提交解析任务 · ${res.taskId}`)
-    if (revision === projectRevision) emit('refresh-materials')
+    if (projectGuard.isCurrent(revision)) emit('refresh-materials')
     return res
   } catch (error) {
     console.warn('上传教学资料失败', error)
@@ -106,7 +107,7 @@ async function handleKnowledgeUpload({ file }) {
 }
 
 async function openChunks(row) {
-  const request = ++chunkRequest
+  const request = chunkGuard.next()
   selectedMaterialName.value = row.fileName
   chunks.value = []
   chunkError.value = false
@@ -114,18 +115,18 @@ async function openChunks(row) {
   chunkDrawerVisible.value = true
   try {
     const page = await materialApi.chunks(row.materialId)
-    if (request === chunkRequest) chunks.value = page?.items || []
+    if (chunkGuard.isCurrent(request)) chunks.value = page?.items || []
   } catch (error) {
-    if (request === chunkRequest) chunkError.value = true
+    if (chunkGuard.isCurrent(request)) chunkError.value = true
     console.warn('加载证据切片失败', error)
   } finally {
-    if (request === chunkRequest) loadingChunks.value = false
+    if (chunkGuard.isCurrent(request)) loadingChunks.value = false
   }
 }
 
 async function deleteMaterial(row) {
   if (deletingMaterialId.value) return
-  const revision = projectRevision
+  const revision = projectGuard.current()
   deletingMaterialId.value = row.materialId
   try {
     await ElMessageBox.confirm(`确定删除资料“${row.fileName}”吗？删除后将无法在备课对话中引用。`, '删除确认', {
@@ -133,10 +134,10 @@ async function deleteMaterial(row) {
       confirmButtonText: '确认删除',
       cancelButtonText: '取消',
     })
-    if (revision !== projectRevision) return
+    if (!projectGuard.isCurrent(revision)) return
     await materialApi.remove(row.materialId)
     ElMessage.success('资料已删除')
-    if (revision === projectRevision) emit('refresh-materials')
+    if (projectGuard.isCurrent(revision)) emit('refresh-materials')
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') console.warn('删除教学资料失败', error)
   } finally {

@@ -43,6 +43,8 @@
             </div>
           </el-option>
         </el-select>
+        <button type="button" class="lab-btn sidebar-starter" :disabled="!currentProjectId"
+          @click="$emit('open-course-starter')">新课向导</button>
       </section>
 
       <section class="sidebar-section">
@@ -170,6 +172,7 @@ const props = defineProps({
 const emit = defineEmits([
   'switch-project',
   'open-create-project',
+  'open-course-starter',
   'update:boundMaterialIds',
   'material-uploaded',
   'open-knowledge-pane',
@@ -254,6 +257,7 @@ async function handleQuickUpload({ file, onError }) {
 .sidebar-content { flex: 1; min-height: 0; overflow: auto; padding: 4px 14px 16px; }
 .project-card { padding: 11px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 12px; }
 .project-card :deep(.el-select) { width: 100%; }
+.sidebar-starter { width: 100%; margin-top: 8px; }
 .project-option { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .project-option > span { overflow: hidden; text-overflow: ellipsis; }
 .project-option small { color: var(--text-secondary); }

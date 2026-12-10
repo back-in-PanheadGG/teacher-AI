@@ -14,7 +14,7 @@
         </el-button>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item v-for="format in ['HTML', 'PPTX', 'DOCX']" :key="format" :command="format">
+            <el-dropdown-item v-for="format in EXPORT_FORMATS" :key="format" :command="format">
               {{ format }}
             </el-dropdown-item>
           </el-dropdown-menu>
@@ -27,10 +27,17 @@
     </div>
 
     <div v-else class="lesson-content">
-      <div v-show="subView === 'preview'" class="preview">
+      <InteractiveLessonView v-if="snapshot" :key="selectedVersionId" :snapshot="snapshot"
+        :project-id="projectId" :subject="subject" :materials="materials"
+        :active="subView === 'interactive' && active" @revise="openPatch" />
+      <div v-else-if="subView === 'interactive'" v-loading="loadingSnapshot" class="lesson-empty">
+        <el-empty v-if="!loadingSnapshot" description="课时快照加载失败，请刷新重试。" />
+      </div>
+
+      <div v-if="subView === 'preview'" class="preview">
         <a class="preview-link" :href="previewUrl" target="_blank" rel="noopener noreferrer">新窗口打开预览 ↗</a>
         <div class="document-frame" :aria-busy="iframeLoading">
-          <iframe :key="previewUrl" :src="previewUrl" title="课时 HTML 预览"
+          <iframe :key="previewUrl" :src="previewUrl" title="课时 HTML 预览" sandbox="allow-scripts"
             @load="iframeLoading = false" @error="iframeLoading = false" />
           <div v-if="iframeLoading" class="preview-loading" role="status">正在加载课时预览…</div>
         </div>
@@ -89,21 +96,28 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { buildLessonPreviewUrl, lessonApi } from '../../api/endpoints'
+import { EXPORT_FORMATS } from '../../constants/workspace'
+import InteractiveLessonView from './InteractiveLessonView.vue'
 
 const props = defineProps({
+  projectId: { type: String, required: true },
+  subject: { type: String, default: '' },
+  materials: { type: Array, default: () => [] },
   versions: { type: Array, required: true },
   selectedVersionId: { type: String, required: true },
   currentVersionNo: { type: [Number, String], default: null },
   snapshot: { type: Object, default: null },
   loadingVersions: Boolean,
   loadingSnapshot: Boolean,
+  active: Boolean,
 })
 const emit = defineEmits(['select-version', 'refresh-versions', 'version-patched', 'jump-to-sandbox'])
 const viewOptions = [
-  { label: 'HTML 预览', value: 'preview' },
+  { label: '交互课程页', value: 'interactive' },
   { label: '块级改写', value: 'patch' },
+  { label: '原始 HTML 预览', value: 'preview' },
 ]
-const subView = ref('preview')
+const subView = ref('interactive')
 const cacheBust = ref(Date.now())
 const iframeLoading = ref(false)
 const exporting = ref(false)
@@ -117,7 +131,7 @@ const nextVersionNo = computed(() => Number(props.currentVersionNo ?? 0) + 1)
 watch([() => props.selectedVersionId, () => props.snapshot], () => {
   cacheBust.value = Math.max(Date.now(), cacheBust.value + 1)
 }, { immediate: true })
-watch(previewUrl, (url) => { iframeLoading.value = Boolean(url) }, { immediate: true })
+watch([previewUrl, subView], ([url, view]) => { iframeLoading.value = Boolean(url) && view === 'preview' })
 
 watch(() => props.selectedVersionId, () => {
   patchForm.blockId = ''
@@ -139,6 +153,12 @@ function selectBlock(block) {
   if (patchForm.mode === 'MANUAL') patchForm.instructionOrContent = block?.markdownContent || ''
 }
 
+function openPatch(blockId) {
+  if (patching.value) return
+  if (blockId) selectBlock(props.snapshot?.blocks?.find((block) => block.blockId === blockId))
+  subView.value = 'patch'
+}
+
 async function submitPatch() {
   const baseVersionId = props.selectedVersionId
   if (!baseVersionId || !patchForm.blockId || patching.value || props.loadingSnapshot || props.loadingVersions) return
@@ -157,7 +177,7 @@ async function submitPatch() {
     })
     ElMessage.success(`修订成功，已生成 v${commit.versionNo}`)
     patchForm.instructionOrContent = ''
-    subView.value = 'preview'
+    subView.value = 'interactive'
     emit('version-patched', commit.versionId)
   } catch (error) {
     console.warn('提交块级修订失败', error)

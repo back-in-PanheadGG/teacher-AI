@@ -4,6 +4,7 @@ export const MAX_TASK_EVENTS = 20
 export const MATERIAL_ACCEPT = '.pdf,.pptx,.docx,.txt,.md,.mp3,.wav,.mp4'
 export const AUDIO_ACCEPT = '.mp3,.wav,.webm,.m4a,.ogg'
 export const USAGE_TAG_OPTIONS = ['主教材', '参考课件', '实验指导', '课堂视频']
+export const EXPORT_FORMATS = ['HTML', 'PPTX', 'DOCX']
 
 export const STARTER_PROMPTS = [
   {
