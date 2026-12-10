@@ -1,55 +1,128 @@
 <template>
-  <div class="agent-workspace">
-    <!-- Left Context & Project Sidebar -->
-    <AgentSidebar
-      :projects="projects"
-      :current-project-id="currentProjectId"
-      :materials="materials"
-      v-model:bound-material-ids="boundMaterialIds"
-      :sse-connected="sseConnected"
-      :system-info="systemInfo"
-      :active-parse-task="activeParseTask"
-      :task-events="taskEvents"
-      @switch-project="handleProjectSwitch"
-      @open-create-project="createDialogVisible = true"
-      @material-uploaded="loadMaterials"
-      @open-knowledge-pane="openArtifactMode('knowledge')"
+  <div class="agent-workspace" @keydown.esc="closeOverlay">
+    <button
+      v-if="overlayOpen"
+      class="workspace-scrim"
+      type="button"
+      aria-label="关闭工作区浮层"
+      tabindex="-1"
+      @click="closeOverlay"
     />
 
-    <!-- Empty Project Fallback -->
-    <main v-if="!currentProjectId" class="empty-shell">
-      <el-empty description="请先在左侧选择或新建一个备课项目">
-        <el-button type="primary" @click="createDialogVisible = true">新建备课项目</el-button>
-      </el-empty>
-    </main>
+    <Transition name="sidebar-slide">
+      <div
+        v-show="!narrowScreen || sidebarOpen"
+        id="workspace-sidebar"
+        ref="sidebarPanel"
+        class="workspace-sidebar"
+        :role="narrowScreen ? 'dialog' : undefined"
+        :aria-modal="narrowScreen ? true : undefined"
+        aria-label="项目与课件"
+        :inert="narrowScreen && canvasVisible"
+      >
+        <AgentSidebar
+          :projects="projects"
+          :current-project-id="currentProjectId"
+          :materials="materials"
+          v-model:bound-material-ids="boundMaterialIds"
+          :sse-connected="sseConnected"
+          :system-info="systemInfo"
+          :active-parse-task="activeParseTask"
+          :task-events="taskEvents"
+          :mobile-open="narrowScreen && sidebarOpen"
+          @close-mobile-sidebar="sidebarOpen = false"
+          @switch-project="handleProjectSwitch"
+          @open-create-project="openCreateDialog"
+          @material-uploaded="loadMaterials"
+          @open-knowledge-pane="openArtifactMode('knowledge')"
+        />
+      </div>
+    </Transition>
 
-    <!-- Center Conversational Agent Stream + Right Live Artifact Canvas -->
-    <template v-else>
-      <AgentChatPane
-        :project-id="currentProjectId"
-        :materials="materials"
-        v-model:bound-material-ids="boundMaterialIds"
-        :latest-task-event="latestTaskEvent"
-        :canvas-visible="canvasVisible"
-        @lesson-generated="handleLessonGenerated"
-        @open-version="handleOpenVersion"
-        @toggle-canvas="canvasVisible = !canvasVisible"
-        @open-knowledge-pane="openArtifactMode('knowledge')"
-      />
+    <div ref="workArea" class="work-area">
+      <main v-if="!currentProjectId" class="empty-shell" :inert="overlayOpen">
+        <el-button
+          v-if="narrowScreen"
+          class="empty-menu"
+          :icon="Menu"
+          aria-label="打开项目侧栏"
+          aria-controls="workspace-sidebar"
+          @click="sidebarOpen = true"
+        />
+        <el-empty description="请先选择或新建一个备课项目">
+          <el-button type="primary" @click="openCreateDialog">新建备课项目</el-button>
+        </el-empty>
+      </main>
 
-      <ArtifactCanvasPane
-        v-show="canvasVisible"
-        ref="artifactPaneRef"
-        :project-id="currentProjectId"
-        v-model:mode="artifactMode"
-        :materials="materials"
-        @refresh-materials="loadMaterials"
-      />
-    </template>
+      <template v-else>
+        <AgentChatPane
+          :key="currentProjectId"
+          :project-id="currentProjectId"
+          :materials="materials"
+          v-model:bound-material-ids="boundMaterialIds"
+          :latest-task-event="latestTaskEvent"
+          :canvas-visible="canvasVisible"
+          :inert="overlayOpen"
+          @lesson-generated="handleLessonGenerated"
+          @open-version="handleOpenVersion"
+          @toggle-canvas="canvasVisible = !canvasVisible"
+          @open-knowledge-pane="openArtifactMode('knowledge')"
+          @open-mobile-sidebar="sidebarOpen = true"
+        />
 
-    <!-- Create Project Dialog -->
-    <el-dialog v-model="createDialogVisible" title="新建备课项目" width="420px">
-      <el-form :model="newProjectForm" label-position="top">
+        <div
+          v-if="!narrowScreen && canvasVisible"
+          class="split-resizer"
+          :class="{ dragging: resizing }"
+          role="separator"
+          tabindex="0"
+          aria-label="调整画布宽度"
+          aria-orientation="vertical"
+          aria-controls="workspace-canvas"
+          :aria-valuemin="Math.min(MIN_CANVAS_WIDTH, maxCanvasWidth)"
+          :aria-valuemax="maxCanvasWidth"
+          :aria-valuenow="renderedCanvasWidth"
+          :aria-valuetext="renderedCanvasWidth + ' 像素'"
+          @pointerdown="startResize"
+          @pointermove="moveResize"
+          @pointerup="stopResize"
+          @pointercancel="stopResize"
+          @lostpointercapture="stopResize"
+          @dblclick="canvasRatio = DEFAULT_CANVAS_RATIO"
+          @keydown="handleResizeKey"
+        />
+
+        <Transition name="canvas-slide">
+          <div
+            v-show="canvasVisible"
+            id="workspace-canvas"
+            ref="canvasPanel"
+            class="canvas-column"
+            :class="{ 'canvas-drawer': narrowScreen }"
+            :style="narrowScreen ? undefined : { width: renderedCanvasWidth + 'px' }"
+            :role="narrowScreen ? 'dialog' : undefined"
+            :aria-modal="narrowScreen ? true : undefined"
+            aria-label="课时画布"
+          >
+            <div v-if="narrowScreen" class="canvas-drawer-header">
+              <strong>课时画布</strong>
+              <el-button :icon="Close" text aria-label="关闭画布" @click="closeOverlay" />
+            </div>
+            <ArtifactCanvasPane
+              v-show="canvasVisible"
+              ref="artifactPaneRef"
+              :project-id="currentProjectId"
+              v-model:mode="artifactMode"
+              :materials="materials"
+              @refresh-materials="loadMaterials"
+            />
+          </div>
+        </Transition>
+      </template>
+    </div>
+
+    <el-dialog v-model="createDialogVisible" class="project-dialog" title="新建备课项目" width="min(420px, calc(100vw - 32px))">
+      <el-form id="create-project-form" :model="newProjectForm" label-position="top" @submit.prevent="submitCreateProject">
         <el-form-item label="项目名称" required>
           <el-input v-model="newProjectForm.name" placeholder="例如：数据结构 - 单链表与二叉树专题" />
         </el-form-item>
@@ -59,193 +132,373 @@
       </el-form>
       <template #footer>
         <el-button @click="createDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="creatingProject" @click="submitCreateProject">创建项目</el-button>
+        <el-button type="primary" native-type="submit" form="create-project-form" :loading="creatingProject">创建项目</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { materialApi, projectApi, systemApi } from './api/endpoints'
+import { Close, Menu } from '@element-plus/icons-vue'
+import { buildProjectEventsUrl, materialApi, projectApi, systemApi } from './api/endpoints'
 import AgentSidebar from './components/AgentSidebar.vue'
 import AgentChatPane from './components/AgentChatPane.vue'
 import ArtifactCanvasPane from './components/ArtifactCanvasPane.vue'
+import { useEventStream } from './composables/useEventStream'
+import { MAX_TASK_EVENTS } from './constants/workspace'
+
+const DEFAULT_CANVAS_RATIO = 0.48
+const MAX_CANVAS_RATIO = 0.65
+const MIN_CANVAS_WIDTH = 380
+const mobileQuery = window.matchMedia('(width < 1024px)')
 
 const projects = ref([])
 const currentProjectId = ref('')
 const materials = ref([])
 const boundMaterialIds = ref([])
 const systemInfo = ref(null)
-
-const sseConnected = ref(false)
 const latestTaskEvent = ref(null)
 const activeParseTask = ref(null)
 const taskEvents = ref([])
+const { connected: sseConnected, connect, disconnect } = useEventStream()
 
-const canvasVisible = ref(true)
+const narrowScreen = ref(mobileQuery.matches)
+const sidebarOpen = ref(false)
+const desktopCanvasVisible = ref(true)
+const mobileCanvasVisible = ref(false)
+const canvasVisible = computed({
+  get: () => narrowScreen.value ? mobileCanvasVisible.value : desktopCanvasVisible.value,
+  set: (visible) => {
+    if (narrowScreen.value) mobileCanvasVisible.value = visible
+    else desktopCanvasVisible.value = visible
+  },
+})
+const overlayOpen = computed(() => narrowScreen.value && (sidebarOpen.value || canvasVisible.value))
+const sidebarPanel = ref(null)
+const canvasPanel = ref(null)
 const artifactMode = ref('canvas')
 const artifactPaneRef = ref(null)
+let overlayTrigger = null
+
+const workArea = ref(null)
+const workAreaWidth = ref(0)
+const canvasRatio = ref(DEFAULT_CANVAS_RATIO)
+const maxCanvasWidth = computed(() => Math.floor(workAreaWidth.value * MAX_CANVAS_RATIO))
+const renderedCanvasWidth = computed(() => clampCanvasWidth(workAreaWidth.value * canvasRatio.value))
+const resizing = ref(false)
+let resizeStart = null
+let resizeObserver
+let materialRequest = 0
 
 const createDialogVisible = ref(false)
 const creatingProject = ref(false)
 const newProjectForm = reactive({ name: '', subject: '' })
 
-let eventSource = null
-
-function openArtifactMode(mode) {
-  canvasVisible.value = true
-  artifactMode.value = mode
+function syncScreen(event) {
+  narrowScreen.value = event.matches
+  if (!event.matches) {
+    sidebarOpen.value = false
+    mobileCanvasVisible.value = false
+  }
 }
 
-function disconnectSse() {
-  if (eventSource) {
-    eventSource.close()
-    eventSource = null
-  }
-  sseConnected.value = false
+function closeOverlay() {
+  if (!overlayOpen.value) return
+  sidebarOpen.value = false
+  mobileCanvasVisible.value = false
+}
+
+watch(
+  () => narrowScreen.value && (sidebarOpen.value ? 'sidebar' : canvasVisible.value && 'canvas'),
+  (panel, previous) => {
+    if (panel) {
+      if (!previous) overlayTrigger = document.activeElement
+      const container = panel === 'sidebar' ? sidebarPanel.value : canvasPanel.value
+      container?.querySelector('button')?.focus()
+    } else if (previous) {
+      if (!createDialogVisible.value && overlayTrigger instanceof HTMLElement) overlayTrigger.focus()
+      overlayTrigger = null
+    }
+  },
+  { flush: 'post' },
+)
+
+function clampCanvasWidth(width) {
+  return Math.min(Math.max(Math.round(width), MIN_CANVAS_WIDTH), maxCanvasWidth.value)
+}
+
+function setCanvasWidth(width) {
+  if (workAreaWidth.value) canvasRatio.value = clampCanvasWidth(width) / workAreaWidth.value
+}
+
+function startResize(event) {
+  if (!event.isPrimary || event.button !== 0) return
+  event.currentTarget.focus()
+  event.preventDefault()
+  event.currentTarget.setPointerCapture(event.pointerId)
+  resizeStart = { pointerId: event.pointerId, x: event.clientX, width: renderedCanvasWidth.value }
+  resizing.value = true
+}
+
+function moveResize(event) {
+  if (event.pointerId !== resizeStart?.pointerId) return
+  setCanvasWidth(resizeStart.width + resizeStart.x - event.clientX)
+}
+
+function stopResize(event) {
+  if (event.pointerId !== resizeStart?.pointerId) return
+  resizeStart = null
+  resizing.value = false
+}
+
+function handleResizeKey(event) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  setCanvasWidth(renderedCanvasWidth.value + (event.key === 'ArrowLeft' ? 16 : -16))
+}
+
+function openArtifactMode(mode) {
+  sidebarOpen.value = false
+  artifactMode.value = mode
+  canvasVisible.value = true
 }
 
 function connectProjectSse(projectId) {
-  disconnectSse()
-  if (!projectId) return
-  const teacherId = localStorage.getItem('teacherId') || 'teacher-demo-01'
-  const url = `/api/projects/${encodeURIComponent(projectId)}/events?teacherId=${encodeURIComponent(teacherId)}`
-  eventSource = new EventSource(url)
+  if (!projectId) {
+    disconnect()
+    return
+  }
 
-  eventSource.addEventListener('connected', () => {
-    sseConnected.value = true
-  })
+  connect(buildProjectEventsUrl(projectId), {
+    task_update(event) {
+      let data
+      try {
+        data = JSON.parse(event.data)
+      } catch {
+        return
+      }
+      if (!data || data.projectId && data.projectId !== currentProjectId.value) return
 
-  eventSource.addEventListener('task_update', (evt) => {
-    try {
-      const data = JSON.parse(evt.data)
       latestTaskEvent.value = data
       taskEvents.value.unshift(data)
-      if (taskEvents.value.length > 20) {
-        taskEvents.value.pop()
-      }
+      if (taskEvents.value.length > MAX_TASK_EVENTS) taskEvents.value.pop()
       if (data.taskType === 'PARSE') {
         activeParseTask.value = data
-        if (data.status === 'SUCCEEDED' || data.status === 'FAILED' || data.status === 'RUNNING') {
-          loadMaterials()
-        }
+        if (['SUCCEEDED', 'FAILED', 'RUNNING'].includes(data.status)) loadMaterials()
       }
-    } catch {
-      // ignore malformed event
-    }
+    },
   })
-
-  eventSource.onopen = () => {
-    sseConnected.value = true
-  }
-
-  eventSource.onerror = () => {
-    sseConnected.value = false
-  }
 }
 
 async function loadProjects() {
-  const list = await projectApi.list()
-  projects.value = list || []
-  if (projects.value.length > 0 && !currentProjectId.value) {
-    currentProjectId.value = projects.value[0].projectId
-    await onProjectActivated(currentProjectId.value)
+  try {
+    projects.value = await projectApi.list() || []
+    if (projects.value.length && !currentProjectId.value) {
+      await handleProjectSwitch(projects.value[0].projectId)
+    }
+  } catch (error) {
+    console.warn('加载备课项目失败', error)
   }
 }
 
 async function loadMaterials() {
-  if (!currentProjectId.value) return
-  const list = await materialApi.list(currentProjectId.value)
-  materials.value = list || []
-  // Clean up bound IDs that no longer exist
-  const validIds = new Set(materials.value.map((m) => m.materialId))
-  boundMaterialIds.value = boundMaterialIds.value.filter((id) => validIds.has(id))
+  const projectId = currentProjectId.value
+  if (!projectId) return
+  const request = ++materialRequest
+  try {
+    const list = await materialApi.list(projectId)
+    if (request !== materialRequest || projectId !== currentProjectId.value) return
+    materials.value = list || []
+    const validIds = new Set(materials.value.map((item) => item.materialId))
+    boundMaterialIds.value = boundMaterialIds.value.filter((id) => validIds.has(id))
+  } catch (error) {
+    console.warn('加载项目资料失败', error)
+  }
 }
 
 async function loadSystemInfo() {
   try {
     systemInfo.value = await systemApi.info()
-  } catch {
-    // ignore
+  } catch (error) {
+    console.warn('加载系统信息失败', error)
   }
 }
 
-async function onProjectActivated(projectId) {
+async function handleProjectSwitch(projectId) {
+  sidebarOpen.value = false
+  if (projectId === currentProjectId.value) return
+  currentProjectId.value = projectId
   latestTaskEvent.value = null
   activeParseTask.value = null
   taskEvents.value = []
   boundMaterialIds.value = []
+  materials.value = []
   connectProjectSse(projectId)
   await loadMaterials()
 }
 
-async function handleProjectSwitch(projectId) {
-  currentProjectId.value = projectId
-  await onProjectActivated(projectId)
-}
-
 function handleLessonGenerated(payload) {
-  canvasVisible.value = true
-  artifactMode.value = 'canvas'
-  if (artifactPaneRef.value?.refreshVersions) {
-    artifactPaneRef.value.refreshVersions(payload?.versionId)
+  handleOpenVersion(payload?.versionId)
+}
+
+async function handleOpenVersion(versionId) {
+  openArtifactMode('canvas')
+  try {
+    await artifactPaneRef.value?.refreshVersions(versionId)
+  } catch (error) {
+    console.warn('刷新课时版本失败', error)
   }
 }
 
-function handleOpenVersion(versionId) {
-  canvasVisible.value = true
-  artifactMode.value = 'canvas'
-  if (artifactPaneRef.value?.refreshVersions) {
-    artifactPaneRef.value.refreshVersions(versionId)
-  }
+function openCreateDialog() {
+  createDialogVisible.value = true
+  sidebarOpen.value = false
 }
 
 async function submitCreateProject() {
-  if (!newProjectForm.name.trim() || !newProjectForm.subject.trim()) {
+  if (creatingProject.value) return
+  const name = newProjectForm.name.trim()
+  const subject = newProjectForm.subject.trim()
+  if (!name || !subject) {
     ElMessage.warning('请填写项目名称与所属学科')
     return
   }
+
   creatingProject.value = true
   try {
-    const created = await projectApi.create({
-      name: newProjectForm.name.trim(),
-      subject: newProjectForm.subject.trim(),
-    })
+    const created = await projectApi.create({ name, subject })
     ElMessage.success('备课项目创建成功')
     createDialogVisible.value = false
     newProjectForm.name = ''
     newProjectForm.subject = ''
-    await loadProjects()
-    await handleProjectSwitch(created.projectId)
+    await Promise.all([handleProjectSwitch(created.projectId), loadProjects()])
+  } catch (error) {
+    console.warn('创建备课项目失败', error)
   } finally {
     creatingProject.value = false
   }
 }
 
-onMounted(async () => {
-  await Promise.all([loadProjects(), loadSystemInfo()])
+onMounted(() => {
+  mobileQuery.addEventListener('change', syncScreen)
+  workAreaWidth.value = workArea.value.clientWidth
+  resizeObserver = new ResizeObserver(([entry]) => {
+    workAreaWidth.value = entry.contentRect.width
+  })
+  resizeObserver.observe(workArea.value)
+  loadProjects()
+  loadSystemInfo()
 })
 
 onBeforeUnmount(() => {
-  disconnectSse()
+  mobileQuery.removeEventListener('change', syncScreen)
+  resizeObserver?.disconnect()
 })
 </script>
 
 <style scoped>
 .agent-workspace {
+  position: relative;
   display: flex;
   width: 100%;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
-  background: var(--agent-bg);
+  background: var(--bg-canvas);
 }
 
-.empty-shell {
-  flex: 1;
+.workspace-sidebar {
+  width: 272px;
+  height: 100%;
+  flex: 0 0 auto;
+}
+
+.work-area { display: flex; flex: 1; min-width: 0; }
+.empty-shell { position: relative; flex: 1; display: grid; place-items: center; }
+.empty-menu { position: absolute; top: 12px; left: 12px; }
+
+.split-resizer {
+  position: relative;
+  flex: 0 0 6px;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.split-resizer::after {
+  position: absolute;
+  inset: 0 2px;
+  content: '';
+  background: var(--border-subtle);
+}
+
+.split-resizer:is(:hover, :focus-visible, .dragging)::after { background: var(--accent); }
+
+.canvas-column {
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex: 0 0 auto;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg-surface);
+}
+
+.canvas-column > :deep(.artifact-pane) {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  flex: 1;
+  border-left: 0;
+}
+
+.canvas-column :deep(.sub-toolbar-left),
+.canvas-column :deep(.debug-controls) { max-width: 100%; flex-wrap: wrap; }
+.canvas-column :deep(.patch-workspace) { grid-template-columns: minmax(0, 44fr) minmax(0, 56fr); }
+.canvas-column :deep(.mode-tabs) { max-width: 100%; overflow-x: auto; }
+.canvas-column :deep(.mode-tab) { flex-shrink: 0; }
+.project-dialog :deep(.el-form-item:last-child) { margin-bottom: 6px; }
+
+@media (max-width: 1023.98px) {
+  .workspace-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    width: 100%;
+    border: 0;
+    background: var(--el-mask-color);
+  }
+
+  .workspace-sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(300px, 90vw);
+    z-index: 12;
+    box-shadow: var(--agent-shadow-md);
+  }
+
+  .canvas-drawer {
+    position: absolute;
+    inset: 0;
+    z-index: 11;
+  }
+
+  .canvas-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .sidebar-slide-enter-active, .sidebar-slide-leave-active,
+  .canvas-slide-enter-active, .canvas-slide-leave-active {
+    transition: transform 240ms ease;
+  }
+
+  .sidebar-slide-enter-from, .sidebar-slide-leave-to { transform: translateX(-100%); }
+  .canvas-slide-enter-from, .canvas-slide-leave-to { transform: translateX(100%); }
 }
 </style>

@@ -1,256 +1,210 @@
 <template>
-  <section class="chat-pane">
-    <!-- Top Context Bar -->
+  <main class="chat-pane">
     <header class="chat-header">
-      <div class="chat-header-left">
-        <span class="chat-title">备课编排智能体</span>
-        <span class="session-pill mono" v-if="sessionId">{{ sessionId }}</span>
-        <el-tag size="small" :type="statusTagType" effect="light" round>
-          {{ statusLabel }}
-        </el-tag>
+      <div class="chat-heading">
+        <el-button
+          class="mobile-menu"
+          :icon="Menu"
+          text
+          aria-label="打开项目侧栏"
+          aria-controls="workspace-sidebar"
+          @click="$emit('open-mobile-sidebar')"
+        />
+        <div class="chat-heading-text">
+          <div class="chat-title">备课编排智能体</div>
+          <div v-if="sessionId" class="session-details">
+            <span class="session-id mono" :title="sessionId">{{ sessionId.slice(0, 12) }}{{ sessionId.length > 12 ? '…' : '' }}</span>
+            <span class="tone-label session-status" :data-tone="sessionMeta.tone">{{ sessionMeta.label }}</span>
+          </div>
+        </div>
       </div>
-      <div class="chat-header-right">
-        <el-button size="small" plain @click="initSession">
-          <el-icon><ChatDotRound /></el-icon> 新对话
+      <div class="chat-actions">
+        <el-button size="small" :icon="ChatDotRound" :disabled="initializing || sending || transcribing" @click="initSession">
+          新对话
         </el-button>
-        <el-button size="small" plain @click="$emit('toggle-canvas')">
-          <el-icon><Monitor /></el-icon>
+        <el-button size="small" :icon="Monitor" :aria-expanded="canvasVisible" @click="$emit('toggle-canvas')">
           {{ canvasVisible ? '收起画布' : '展开画布' }}
         </el-button>
       </div>
     </header>
 
-    <!-- Scrollable Message & Agent Execution Stream -->
-    <div ref="scrollAreaRef" class="chat-stream">
-      <!-- Empty Welcome State -->
-      <div v-if="messages.length === 0" class="welcome-stage">
-        <div class="welcome-orb">✦</div>
-        <h2 class="welcome-title">今天想备哪一节互动课？</h2>
-        <p class="welcome-desc">
-          告诉我课题、授课对象、时长与核心知识点，或上传课件/语音。我将先与您对齐教学意图，再自动检索课件证据并编排可交互课时与代码调试示例。
-        </p>
+    <div ref="scrollAreaRef" class="chat-scroll">
+      <div v-if="!messages.length" class="welcome">
+        <div class="welcome-mark" aria-hidden="true">
+          <svg viewBox="0 0 56 56" fill="none">
+            <path d="M28 8c1.8 13 7 18.2 20 20-13 1.8-18.2 7-20 20-1.8-13-7-18.2-20-20C21 26.2 26.2 21 28 8Z" stroke="currentColor" stroke-width="1.5" />
+            <path d="M28 18c.9 6.5 3.5 9.1 10 10-6.5.9-9.1 3.5-10 10-.9-6.5-3.5-9.1-10-10 6.5-.9 9.1-3.5 10-10Z" fill="currentColor" />
+            <circle cx="43" cy="12" r="2" fill="currentColor" />
+          </svg>
+        </div>
+        <h1>今天想备哪一节互动课？</h1>
+        <p class="welcome-intro">告诉我课题、授课对象与时长，也可以引用课件或上传语音。我会先和你确认教学意图，再编排互动课时。</p>
         <div class="starter-grid">
           <button
-            v-for="prompt in starterPrompts"
+            v-for="(prompt, index) in STARTER_PROMPTS"
             :key="prompt.title"
             class="starter-card"
             type="button"
+            :disabled="sending || transcribing"
             @click="useStarter(prompt.text)"
           >
-            <div class="starter-title">{{ prompt.title }}</div>
-            <div class="starter-text">{{ prompt.text }}</div>
+            <span class="starter-top">
+              <span class="tone-label" :data-tone="index === 2 ? 'warm' : 'accent'">{{ prompt.badge }}</span>
+              <span class="starter-arrow" aria-hidden="true">↗</span>
+            </span>
+            <strong>{{ prompt.title }}</strong>
+            <span class="starter-desc">{{ prompt.desc }}</span>
+            <span class="starter-preview">{{ prompt.text }}</span>
           </button>
         </div>
       </div>
 
-      <!-- Conversation Turns -->
-      <div v-else class="messages-list">
-        <div
-          v-for="m in messages"
-          :key="m.msgId"
-          class="turn-row"
-          :class="m.role === 'USER' ? 'is-user' : 'is-assistant'"
-        >
-          <div class="avatar" :class="m.role === 'USER' ? 'user-avatar' : 'ai-avatar'">
-            {{ m.role === 'USER' ? '师' : 'AI' }}
-          </div>
-          <div class="bubble-wrap">
-            <div class="bubble-meta">
-              <span>{{ m.role === 'USER' ? '教师' : 'Teacher-AI Agent' }}</span>
-              <el-tag v-if="m.inputType === 'VOICE_TRANSCRIPT'" size="small" type="warning" effect="plain">
-                语音转写
-              </el-tag>
+      <div class="conversation" role="log" aria-label="备课对话" aria-live="polite">
+        <article v-for="message in messages" :key="message.msgId" class="turn" :class="{ 'is-user': message.role === 'USER' }">
+          <span class="turn-avatar" aria-hidden="true">{{ message.role === 'USER' ? '师' : '✦' }}</span>
+          <div class="turn-content">
+            <div class="turn-meta">
+              <strong>{{ message.role === 'USER' ? '教师' : 'Teacher-AI' }}</strong>
+              <span v-if="message.inputType === 'VOICE_TRANSCRIPT'" class="tone-label" data-tone="warm">语音转写</span>
+              <time v-if="message.createdAt" class="mono" :datetime="message.createdAt">{{ formatTime(message.createdAt) }}</time>
             </div>
-            <div class="bubble">{{ m.content }}</div>
+            <div v-if="message.role === 'USER'" class="user-bubble">{{ message.content }}</div>
+            <div v-else class="md-prose" v-html="renderMarkdown(message.content)" @click="copyCode" />
           </div>
-        </div>
+        </article>
 
-        <!-- Inline Agent Intent Alignment Card -->
-        <div v-if="intent" class="agent-card intent-card">
-          <div class="agent-card-head">
-            <div class="agent-card-title">
-              <span class="step-icon">◈</span>
-              <span>结构化教学意图快照</span>
-              <el-tag size="small" :type="canGenerate ? 'success' : 'warning'" effect="plain">
-                {{ canGenerate ? '必填项已齐备' : `待补充 ${missingFields.length} 项` }}
-              </el-tag>
+        <section v-if="intent" class="agent-card" aria-labelledby="intent-title">
+          <header class="card-heading">
+            <div class="card-label">
+              <span class="card-icon" aria-hidden="true">◈</span>
+              <h2 id="intent-title">结构化教学意图快照</h2>
+              <span class="tone-label" :data-tone="canGenerate ? 'success' : 'warning'">
+                {{ canGenerate ? '必填项已齐备' : '待补充 ' + missingFields.length + ' 项' }}
+              </span>
             </div>
-            <el-button link size="small" type="primary" @click="showIntentJson = !showIntentJson">
+            <el-button link type="primary" size="small" :aria-expanded="showIntentJson" aria-controls="intent-json" @click="showIntentJson = !showIntentJson">
               {{ showIntentJson ? '收起 JSON' : '查看 JSON' }}
             </el-button>
+          </header>
+
+          <dl class="intent-grid">
+            <div><dt>课题</dt><dd :class="{ missing: !intent.topic }">{{ intent.topic || '待补充' }}</dd></div>
+            <div><dt>授课对象</dt><dd :class="{ missing: !intent.targetAudience }">{{ intent.targetAudience || '待补充' }}</dd></div>
+            <div><dt>课时时长</dt><dd :class="{ missing: !intent.durationMinutes }">{{ intent.durationMinutes ? intent.durationMinutes + ' 分钟' : '待补充' }}</dd></div>
+            <div><dt>代码互动</dt><dd>{{ intent.needCodeDemo ? '包含可调试代码块' : '纯讲义模式' }}</dd></div>
+          </dl>
+          <div v-if="intent.keyPoints?.length" class="key-points">
+            <span>核心知识点</span>
+            <span v-for="(point, index) in intent.keyPoints" :key="index" class="tone-label" data-tone="accent">{{ point }}</span>
           </div>
+          <pre v-show="showIntentJson" id="intent-json" class="intent-json mono">{{ JSON.stringify(intent, null, 2) }}</pre>
 
-          <div class="intent-grid">
-            <div class="intent-field">
-              <span class="field-k">课题 topic</span>
-              <span class="field-v" :class="{ missing: !intent.topic }">
-                {{ intent.topic || '待补充' }}
-              </span>
-            </div>
-            <div class="intent-field">
-              <span class="field-k">授课对象</span>
-              <span class="field-v" :class="{ missing: !intent.targetAudience }">
-                {{ intent.targetAudience || '待补充' }}
-              </span>
-            </div>
-            <div class="intent-field">
-              <span class="field-k">课时时长</span>
-              <span class="field-v" :class="{ missing: !intent.durationMinutes }">
-                {{ intent.durationMinutes ? `${intent.durationMinutes} 分钟` : '待补充' }}
-              </span>
-            </div>
-            <div class="intent-field">
-              <span class="field-k">代码互动</span>
-              <span class="field-v">{{ intent.needCodeDemo ? '包含可调试代码块' : '纯讲义模式' }}</span>
-            </div>
-          </div>
-
-          <div v-if="intent.keyPoints?.length" class="kp-row">
-            <span class="field-k">核心知识点：</span>
-            <el-tag v-for="kp in intent.keyPoints" :key="kp" size="small" effect="plain" style="margin: 2px 4px 2px 0">
-              {{ kp }}
-            </el-tag>
-          </div>
-
-          <pre v-if="showIntentJson" class="intent-json mono">{{ JSON.stringify(intent, null, 2) }}</pre>
-
-          <div class="intent-footer">
-            <span v-if="!canGenerate" class="missing-tip">
-              请继续回复补充：<strong>{{ missingFields.join('、') }}</strong>
+          <footer class="intent-footer">
+            <span v-if="!canGenerate" class="intent-hint missing">
+              请继续回复补充<span v-if="missingFields.length">：<strong>{{ missingFields.join('、') }}</strong></span>
             </span>
-            <span v-else class="ready-tip">
-              意图已就绪，点击右侧按钮将冻结快照并触发 4 阶段异步编排。
-            </span>
-            <el-button
-              type="primary"
-              :disabled="!canGenerate || generating"
-              :loading="generating"
-              @click="triggerGenerate"
-            >
+            <span v-else class="intent-hint">生成时将使用这份意图快照。</span>
+            <el-button type="primary" :disabled="!canGenerate || generating || sending" :loading="generating" @click="triggerGenerate">
               确认生成课时 →
             </el-button>
-          </div>
-        </div>
+          </footer>
+        </section>
 
-        <!-- Inline Agent Multi-Step Execution Card (SSE Driven) -->
-        <div v-if="generateTask" class="agent-card workflow-card">
-          <div class="agent-card-head">
-            <div class="agent-card-title">
-              <span class="step-icon">⚡</span>
-              <span>Agent 编排执行流水线</span>
-              <el-tag
-                size="small"
-                :type="generateTask.status === 'SUCCEEDED' ? 'success' : generateTask.status === 'FAILED' ? 'danger' : 'primary'"
-              >
-                {{ generateTask.status }} · {{ generateTask.progress || 0 }}%
-              </el-tag>
+        <section v-if="generateTask" class="agent-card" aria-labelledby="workflow-title">
+          <header class="card-heading">
+            <div class="card-label">
+              <span class="card-icon" aria-hidden="true">⌁</span>
+              <h2 id="workflow-title">Agent 编排执行流水线</h2>
+              <span class="tone-label mono" :data-tone="workflowTone">{{ workflowLabel }} · {{ taskProgress }}%</span>
             </div>
-            <span class="mono task-id-tag">{{ generateTask.taskId }}</span>
-          </div>
+          </header>
 
-          <div class="pipeline-steps">
-            <div
-              v-for="step in pipelineSteps"
-              :key="step.pct"
-              class="pipeline-step"
-              :class="stepStateClass(step.pct)"
-            >
-              <span class="step-bullet">{{ (generateTask.progress || 0) >= step.pct ? '✓' : '•' }}</span>
-              <span class="step-name">{{ step.label }}</span>
-            </div>
-          </div>
+          <ol class="pipeline">
+            <li v-for="(step, index) in PIPELINE_STEPS" :key="step.pct" :data-state="stepState(index)">
+              <span class="step-marker" aria-hidden="true">
+                <span v-if="stepState(index) === 'active'" class="live-dot" />
+                <template v-else>{{ stepState(index) === 'done' ? '✓' : stepState(index) === 'failed' ? '!' : index + 1 }}</template>
+              </span>
+              <span>{{ step.label }}</span>
+              <span class="visually-hidden">{{ stepLabels[stepState(index)] }}</span>
+            </li>
+          </ol>
 
-          <el-progress
-            :percentage="generateTask.progress || 0"
-            :stroke-width="6"
-            :status="generateTask.status === 'SUCCEEDED' ? 'success' : generateTask.status === 'FAILED' ? 'exception' : undefined"
-            style="margin: 10px 0 8px"
-          />
-          <div class="workflow-msg">{{ generateTask.message }}</div>
+          <el-progress :percentage="taskProgress" :stroke-width="5" :show-text="false" :status="workflowProgressStatus" />
+          <div class="workflow-message">{{ generateTask.message }}</div>
 
-          <div v-if="generateTask.status === 'SUCCEEDED' && generateTask.payload?.versionId" class="artifact-banner">
-            <div>
-              <div class="artifact-title">
-                新课时快照 v{{ generateTask.payload.versionNo }} 已生成
-              </div>
-              <div class="artifact-sub mono">{{ generateTask.payload.versionId }}</div>
+          <div v-if="generateTask.status === 'SUCCEEDED' && generateTask.payload?.versionId" class="artifact-ready">
+            <span class="ready-icon" aria-hidden="true">✓</span>
+            <div class="ready-copy">
+              <strong>课时版本 v{{ generateTask.payload.versionNo }} 已生成</strong>
+              <div class="mono">{{ generateTask.payload.versionId }}</div>
             </div>
             <el-button type="primary" size="small" @click="$emit('open-version', generateTask.payload.versionId)">
               在右侧画布打开 ↗
             </el-button>
           </div>
+        </section>
+
+        <div v-if="sending" class="thinking">
+          <span class="live-dot" aria-hidden="true" />
+          Teacher-AI 正在思考并提取教学意图...
         </div>
       </div>
     </div>
 
-    <!-- Bottom Floating Agent Composer -->
     <footer class="composer-wrap">
-      <div class="composer-box">
-        <!-- Context Binding Chips -->
-        <div class="context-bar">
-          <span class="context-prefix">@引用课件</span>
-          <span v-if="boundMaterials.length === 0" class="context-empty">
-            未限定（默认检索项目下全部 READY 资料；可在左侧勾选绑定）
-          </span>
-          <el-tag
-            v-for="m in boundMaterials"
-            :key="m.materialId"
-            size="small"
-            closable
-            effect="light"
-            @close="removeBound(m.materialId)"
+      <form class="composer" @submit.prevent="sendChat">
+        <div class="composer-context">
+          <button type="button" class="context-action" aria-label="添加引用课件" @click="$emit('open-knowledge-pane')">
+            @引用课件 <span aria-hidden="true">+</span>
+          </button>
+          <span v-if="!boundMaterials.length" class="context-hint">默认检索项目内所有已就绪资料</span>
+          <button
+            v-for="material in boundMaterials"
+            :key="material.materialId"
+            type="button"
+            class="material-chip"
+            :aria-label="'取消引用 ' + material.fileName"
+            :title="material.fileName"
+            @click="removeBound(material.materialId)"
           >
-            {{ m.fileName }}
-          </el-tag>
+            <span>{{ material.fileName }}</span><span aria-hidden="true">×</span>
+          </button>
         </div>
 
-        <el-input
+        <label for="chat-input" class="visually-hidden">备课需求</label>
+        <textarea
+          id="chat-input"
           v-model="inputText"
-          type="textarea"
-          :autosize="{ minRows: 2, maxRows: 5 }"
-          resize="none"
-          placeholder="向 Teacher-AI 描述您的备课想法（Enter 发送，Shift+Enter 换行）..."
-          class="composer-input"
+          rows="2"
+          :readonly="sending"
+          placeholder="描述你的课题或继续补充教学需求…"
           @keydown="handleKeydown"
         />
-
         <div class="composer-toolbar">
-          <div class="toolbar-left">
-            <el-upload
-              :show-file-list="false"
-              :http-request="handleAudioUpload"
-              accept=".mp3,.wav,.webm,.m4a,.ogg"
-            >
-              <el-button size="small" plain :loading="transcribing">
-                <el-icon><Microphone /></el-icon> 上传语音转写
-              </el-button>
+          <div class="composer-tools">
+            <el-upload :show-file-list="false" :http-request="handleAudioUpload" :accept="AUDIO_ACCEPT" :disabled="transcribing || sending">
+              <el-button text size="small" :icon="Microphone" :loading="transcribing">语音转写</el-button>
             </el-upload>
-            <el-button size="small" plain @click="$emit('open-knowledge-pane')">
-              <el-icon><FolderOpened /></el-icon> 资料库
-            </el-button>
+            <el-button text size="small" :icon="FolderOpened" @click="$emit('open-knowledge-pane')">资料库</el-button>
           </div>
-          <div class="toolbar-right">
-            <el-button
-              type="primary"
-              size="small"
-              :loading="sending"
-              :disabled="!inputText.trim()"
-              @click="sendChat"
-            >
-              发送 <el-icon style="margin-left: 4px"><Position /></el-icon>
-            </el-button>
-          </div>
+          <span class="shortcut">Enter 发送 · Shift + Enter 换行</span>
+          <button class="send-button" type="submit" :disabled="!inputText.trim() || sending || transcribing">
+            {{ sending ? '发送中' : '发送' }} <el-icon aria-hidden="true"><Position /></el-icon>
+          </button>
         </div>
-      </div>
+      </form>
     </footer>
-  </section>
+  </main>
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { ChatDotRound, FolderOpened, Microphone, Monitor, Position } from '@element-plus/icons-vue'
+import { ChatDotRound, FolderOpened, Menu, Microphone, Monitor, Position } from '@element-plus/icons-vue'
 import { audioApi, chatApi } from '../api/endpoints'
+import { AUDIO_ACCEPT, PIPELINE_STEPS, SESSION_STATUS_META, STARTER_PROMPTS } from '../constants/workspace'
+import { renderMarkdown } from '../utils/markdown'
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -266,29 +220,8 @@ const emit = defineEmits([
   'open-version',
   'toggle-canvas',
   'open-knowledge-pane',
+  'open-mobile-sidebar',
 ])
-
-const starterPrompts = [
-  {
-    title: '完整一轮直达生成',
-    text: '帮我备一节大二计算机专业的数据结构单链表课，课时45分钟，重点讲解单链表结点定义、插入与删除操作，并附带一个Python互动代码示例。',
-  },
-  {
-    title: '体验多轮意图追问',
-    text: '帮我备一节数据结构二叉树遍历的课',
-  },
-  {
-    title: '基于课件梳理重难点',
-    text: '面向本科大二学生，准备45分钟线性表对比专题课，重点讲解数组与链表的复杂度差异，并设计课堂代码调试环节。',
-  },
-]
-
-const pipelineSteps = [
-  { pct: 20, label: '1. RAG 证据检索' },
-  { pct: 50, label: '2. 教学规则生成' },
-  { pct: 75, label: '3. 契约校验自愈' },
-  { pct: 100, label: '4. 渲染不可变版本' },
-]
 
 const scrollAreaRef = ref(null)
 const sessionId = ref('')
@@ -303,583 +236,458 @@ const inputText = ref('')
 const lastInputType = ref('TEXT')
 const sending = ref(false)
 const transcribing = ref(false)
+const initializing = ref(false)
 const generating = ref(false)
 const generateTask = ref(null)
+let sessionRequest = null
+let projectRevision = 0
 
-const boundMaterials = computed(() =>
-  props.materials.filter((m) => props.boundMaterialIds.includes(m.materialId)),
-)
-
-const statusLabel = computed(() => {
-  const map = {
-    COLLECTING: '意图收集中',
-    READY_TO_GENERATE: '意图已就绪',
-    GENERATING: 'Agent 编排中',
-    COMPLETED: '课时已生成',
-  }
-  return map[sessionStatus.value] || sessionStatus.value
+const boundMaterials = computed(() => props.materials.filter((material) => props.boundMaterialIds.includes(material.materialId)))
+const sessionMeta = computed(() => SESSION_STATUS_META[sessionStatus.value] || { label: sessionStatus.value, tone: 'neutral' })
+const taskProgress = computed(() => Math.min(100, Math.max(0, Number(generateTask.value?.progress) || 0)))
+const taskStatus = computed(() => generateTask.value?.status)
+const workflowLabels = { PENDING: '等待启动', RUNNING: '执行中', SUCCEEDED: '已完成', FAILED: '执行失败' }
+const workflowLabel = computed(() => workflowLabels[taskStatus.value] || taskStatus.value)
+const workflowTone = computed(() => taskStatus.value === 'FAILED' ? 'danger' : taskStatus.value === 'SUCCEEDED' ? 'success' : 'accent')
+const workflowProgressStatus = computed(() => taskStatus.value === 'FAILED' ? 'exception' : taskStatus.value === 'SUCCEEDED' ? 'success' : undefined)
+const stepLabels = { done: '已完成', active: '进行中', failed: '失败', pending: '未开始' }
+const currentStep = computed(() => {
+  const index = PIPELINE_STEPS.findIndex((step) => taskProgress.value < step.pct)
+  return index < 0 && taskStatus.value === 'FAILED' ? PIPELINE_STEPS.length - 1 : index
 })
 
-const statusTagType = computed(() => {
-  if (sessionStatus.value === 'READY_TO_GENERATE' || sessionStatus.value === 'COMPLETED') return 'success'
-  if (sessionStatus.value === 'GENERATING') return 'primary'
-  return 'warning'
-})
-
-function stepStateClass(pct) {
-  const cur = generateTask.value?.progress || 0
-  if (generateTask.value?.status === 'FAILED' && cur >= pct) return 'failed'
-  if (cur >= pct) return 'done'
-  if (cur > 0 && pct - cur <= 30) return 'active'
-  return ''
+function stepState(index) {
+  if (taskStatus.value === 'SUCCEEDED') return 'done'
+  if (currentStep.value < 0) return index === PIPELINE_STEPS.length - 1 ? 'active' : 'done'
+  if (index < currentStep.value) return 'done'
+  if (index === currentStep.value && taskStatus.value === 'FAILED') return 'failed'
+  if (index === currentStep.value && taskStatus.value !== 'PENDING') return 'active'
+  return 'pending'
 }
 
 function removeBound(id) {
-  emit(
-    'update:boundMaterialIds',
-    props.boundMaterialIds.filter((x) => x !== id),
-  )
+  emit('update:boundMaterialIds', props.boundMaterialIds.filter((item) => item !== id))
 }
 
 async function scrollToBottom() {
   await nextTick()
-  if (scrollAreaRef.value) {
-    scrollAreaRef.value.scrollTop = scrollAreaRef.value.scrollHeight
-  }
+  if (scrollAreaRef.value) scrollAreaRef.value.scrollTop = scrollAreaRef.value.scrollHeight
 }
 
-async function initSession() {
+function initSession() {
   if (!props.projectId) return
-  const dto = await chatApi.createSession(props.projectId)
-  sessionId.value = dto.sessionId
-  sessionStatus.value = dto.status
-  intent.value = null
-  missingFields.value = dto.activeIntent?.missingFields || []
-  canGenerate.value = false
-  messages.value = []
-  generateTask.value = null
-  generating.value = false
+  if (sessionRequest) return sessionRequest
+  const revision = projectRevision
+  initializing.value = true
+  sessionRequest = createSession(props.projectId, revision)
+  return sessionRequest
 }
 
-async function useStarter(text) {
-  inputText.value = text
-  lastInputType.value = 'TEXT'
-  await sendChat()
-}
-
-function handleKeydown(e) {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    e.preventDefault()
-    if (inputText.value.trim() && !sending.value) {
-      sendChat()
+async function createSession(projectId, revision) {
+  try {
+    const dto = await chatApi.createSession(projectId)
+    if (revision !== projectRevision) return
+    sessionId.value = dto.sessionId
+    sessionStatus.value = dto.status
+    messages.value = []
+    intent.value = null
+    missingFields.value = dto.activeIntent?.missingFields || []
+    canGenerate.value = false
+    showIntentJson.value = false
+    generateTask.value = null
+    generating.value = false
+  } catch (error) {
+    console.warn('创建备课对话失败', error)
+  } finally {
+    if (revision === projectRevision) {
+      initializing.value = false
+      sessionRequest = null
     }
   }
 }
 
-async function handleAudioUpload({ file }) {
+function useStarter(text) {
+  if (sending.value || transcribing.value) return
+  inputText.value = text
+  lastInputType.value = 'TEXT'
+  sendChat()
+}
+
+function handleKeydown(event) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key !== 'Enter' || event.shiftKey) return
+  event.preventDefault()
+  event.currentTarget.form.requestSubmit()
+}
+
+async function handleAudioUpload({ file, onError }) {
+  if (transcribing.value || sending.value) return
+  const revision = projectRevision
   transcribing.value = true
   try {
-    const res = await audioApi.transcribe(file)
-    inputText.value = res.text || ''
+    const result = await audioApi.transcribe(file)
+    if (revision !== projectRevision) return
+    inputText.value = result.text || ''
     lastInputType.value = 'VOICE_TRANSCRIPT'
-    ElMessage.success(`语音转写完成（${res.durationSec ?? 0}s），已填入输入框`)
+    ElMessage.success('语音转写完成（' + (result.durationSec ?? 0) + 's），已填入输入框')
+  } catch (error) {
+    onError(error)
+    console.warn('语音转写失败', error)
   } finally {
-    transcribing.value = false
+    if (revision === projectRevision) transcribing.value = false
   }
 }
 
 async function sendChat() {
-  if (!inputText.value.trim()) return
-  if (!sessionId.value) {
-    await initSession()
-  }
+  const content = inputText.value.trim()
+  if (!content || sending.value || transcribing.value) return
+  const revision = projectRevision
+  const payload = { content, inputType: lastInputType.value, boundMaterialIds: props.boundMaterialIds }
   sending.value = true
+  scrollToBottom()
+
   try {
-    const reply = await chatApi.sendMessage(sessionId.value, {
-      content: inputText.value.trim(),
-      inputType: lastInputType.value,
-      boundMaterialIds: props.boundMaterialIds,
-    })
+    if (sessionRequest || !sessionId.value) await initSession()
+    if (revision !== projectRevision || !sessionId.value) return
+    const id = sessionId.value
+    const reply = await chatApi.sendMessage(id, payload)
+    if (revision !== projectRevision) return
+
     inputText.value = ''
     lastInputType.value = 'TEXT'
     intent.value = reply.intent
     missingFields.value = reply.missingFields || []
     canGenerate.value = Boolean(reply.canGenerate)
     sessionStatus.value = reply.sessionStatus || 'COLLECTING'
-    const history = await chatApi.getMessages(sessionId.value)
-    messages.value = history.messages || []
-    await scrollToBottom()
+    const history = await chatApi.getMessages(id)
+    if (revision === projectRevision) messages.value = history.messages || []
+  } catch (error) {
+    console.warn('处理备课消息失败', error)
   } finally {
-    sending.value = false
+    if (revision === projectRevision) {
+      sending.value = false
+      scrollToBottom()
+    }
   }
 }
 
 async function triggerGenerate() {
-  if (!sessionId.value) return
+  if (!sessionId.value || !canGenerate.value || generating.value || sending.value) return
+  const id = sessionId.value
   generating.value = true
   try {
-    const res = await chatApi.generate(sessionId.value)
-    sessionStatus.value = 'GENERATING'
-    generateTask.value = {
-      taskId: res.taskId,
-      status: 'PENDING',
-      progress: 5,
-      message: '已冻结意图快照，正在启动 4 阶段教学编排...',
+    const result = await chatApi.generate(id)
+    if (sessionId.value !== id) return
+    if (generateTask.value?.taskId !== result.taskId) {
+      generating.value = true
+      sessionStatus.value = 'GENERATING'
+      generateTask.value = { taskId: result.taskId, status: 'PENDING', progress: 5, message: '正在启动教学编排…' }
     }
     await scrollToBottom()
-  } catch {
-    generating.value = false
+  } catch (error) {
+    if (sessionId.value === id) generating.value = false
+    console.warn('启动课时编排失败', error)
   }
 }
 
-watch(
-  () => props.projectId,
-  () => {
-    initSession()
-  },
-  { immediate: true },
-)
+function formatTime(value) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+}
 
-watch(
-  () => props.latestTaskEvent,
-  async (evt) => {
-    if (!evt || evt.projectId !== props.projectId || evt.taskType !== 'GENERATE') return
-    generateTask.value = evt
-    if (evt.status === 'SUCCEEDED') {
-      generating.value = false
-      sessionStatus.value = 'COMPLETED'
-      ElMessage.success('课时编排完成，已在右侧画布加载最新版本')
-      emit('lesson-generated', evt.payload)
-    } else if (evt.status === 'FAILED') {
-      generating.value = false
-      sessionStatus.value = 'READY_TO_GENERATE'
+async function copyCode(event) {
+  const button = event.target.closest('[data-copy-code]')
+  if (!button) return
+  const code = button.closest('.md-code').querySelector('pre code').textContent
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(code)
+    } else {
+      const selection = window.getSelection()
+      const range = document.createRange()
+      range.selectNodeContents(button.closest('.md-code').querySelector('pre code'))
+      selection.removeAllRanges()
+      selection.addRange(range)
+      try {
+        if (!document.execCommand('copy')) throw new Error('Clipboard unavailable')
+      } finally {
+        selection.removeAllRanges()
+      }
     }
-    await scrollToBottom()
-  },
-)
+    ElMessage.success('已复制代码')
+  } catch {
+    ElMessage.warning('无法复制代码，请手动选择并复制')
+  }
+}
+
+watch(() => props.projectId, () => {
+  projectRevision++
+  sessionRequest = null
+  sessionId.value = ''
+  sessionStatus.value = 'COLLECTING'
+  messages.value = []
+  intent.value = null
+  canGenerate.value = false
+  generateTask.value = null
+  generating.value = false
+  sending.value = false
+  transcribing.value = false
+  initSession()
+}, { immediate: true })
+
+watch(() => props.latestTaskEvent, (event) => {
+  if (!event || event.projectId !== props.projectId || event.taskType !== 'GENERATE') return
+  const repeatedSuccess = generateTask.value?.taskId === event.taskId && generateTask.value?.status === 'SUCCEEDED'
+  generateTask.value = event
+
+  if (event.status === 'SUCCEEDED') {
+    generating.value = false
+    sessionStatus.value = 'COMPLETED'
+    if (!repeatedSuccess) {
+      ElMessage.success('课时编排完成，已在右侧画布加载最新版本')
+      emit('lesson-generated', event.payload)
+    }
+  } else if (event.status === 'FAILED') {
+    generating.value = false
+    sessionStatus.value = 'READY_TO_GENERATE'
+  } else if (event.status === 'RUNNING' || event.status === 'PENDING') {
+    generating.value = true
+    sessionStatus.value = 'GENERATING'
+  }
+  scrollToBottom()
+})
+
+onBeforeUnmount(() => {
+  projectRevision++
+  sessionId.value = ''
+})
 </script>
 
 <style scoped>
 .chat-pane {
-  flex: 1;
-  min-width: 420px;
-  height: 100%;
+  container: chat / inline-size;
   display: flex;
+  flex: 1;
   flex-direction: column;
-  background: var(--agent-bg);
+  min-width: 0;
+  height: 100%;
   overflow: hidden;
+  background: var(--bg-canvas);
 }
 
 .chat-header {
-  height: 54px;
-  padding: 0 20px;
-  background: var(--agent-surface);
-  border-bottom: 1px solid var(--agent-border);
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
-  flex-shrink: 0;
+  gap: 8px;
+  min-height: 60px;
+  padding: 8px clamp(9px, 3cqi, 23px);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+  backdrop-filter: blur(12px);
 }
 
-.chat-header-left,
-.chat-header-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
+.chat-heading, .chat-actions, .session-details { display: flex; align-items: center; gap: 6px; }
+.chat-heading, .chat-heading-text { min-width: 0; }
+.chat-title { font-size: 13px; line-height: 1.3; font-weight: 700; }
+.session-details { margin-top: 4px; }
+.session-id { color: var(--text-secondary); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-status { flex-shrink: 0; padding: 1px 6px; font-size: 10px; }
+.chat-actions { flex-shrink: 0; }
+.chat-actions :deep(.el-button) { margin: 0; padding-inline: 7px; }
+.mobile-menu { display: none; }
 
-.chat-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--agent-text);
-}
+.chat-scroll { flex: 1; min-height: 0; overflow: auto; padding: 24px clamp(10px, 4cqi, 36px); }
+.welcome, .conversation { max-width: 720px; margin-inline: auto; }
+.welcome { margin-top: clamp(14px, 9dvh, 100px); text-align: center; }
 
-.session-pill {
-  font-size: 11px;
-  color: var(--agent-text-muted);
-  background: var(--agent-surface-subtle);
-  padding: 2px 8px;
-  border-radius: 6px;
-}
-
-.chat-stream {
-  flex: 1;
-  overflow-y: auto;
-  padding: 20px 24px 16px;
-}
-
-.welcome-stage {
-  max-width: 640px;
-  margin: 48px auto 0;
-  text-align: center;
-}
-
-.welcome-orb {
-  width: 48px;
-  height: 48px;
-  margin: 0 auto 14px;
-  border-radius: 14px;
-  background: linear-gradient(135deg, #4f46e5, #7c3aed);
-  color: #fff;
-  font-size: 22px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 10px 25px rgba(79, 70, 229, 0.25);
-}
-
-.welcome-title {
-  margin: 0 0 8px;
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--agent-text);
-}
-
-.welcome-desc {
-  margin: 0 auto 24px;
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--agent-text-secondary);
-}
-
-.starter-grid {
+.welcome-mark {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 10px;
-  text-align: left;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: 21px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: 0 0 42px 8px var(--accent-soft);
 }
 
+.welcome-mark svg { width: 42px; height: 42px; }
+.welcome h1 { margin: 0; font: 700 clamp(22px, 5.7cqi, 44px)/1.22 var(--font-serif); letter-spacing: -0.045em; }
+.welcome-intro { max-width: 420px; margin: 13px auto 27px; color: var(--text-secondary); font-size: 13px; line-height: 1.75; }
+
+.starter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .starter-card {
-  background: var(--agent-surface);
-  border: 1px solid var(--agent-border);
-  border-radius: 10px;
-  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  text-align: left;
   cursor: pointer;
-  transition: all 0.16s ease;
+  box-shadow: var(--agent-shadow-sm);
+  transition: transform 150ms, border-color 150ms, box-shadow 150ms;
 }
 
-.starter-card:hover {
-  border-color: var(--agent-primary);
-  box-shadow: var(--agent-shadow-md);
-  transform: translateY(-1px);
-}
-
-.starter-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--agent-primary);
-  margin-bottom: 5px;
-}
-
-.starter-text {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--agent-text-secondary);
+.starter-card:hover:not(:disabled) { transform: translateY(-2px); border-color: var(--accent); box-shadow: var(--agent-shadow-md); }
+.starter-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.starter-arrow { color: var(--accent); transition: transform 150ms; }
+.starter-card:hover .starter-arrow { transform: translate(2px, -2px); }
+.starter-card strong { line-height: 1.45; font-size: 12px; }
+.starter-desc, .starter-preview { font-size: 11px; line-height: 1.6; color: var(--text-secondary); }
+.starter-preview {
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.messages-list {
-  max-width: 760px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.turn-row {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-}
-
-.turn-row.is-user {
-  flex-direction: row-reverse;
-}
-
-.avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.conversation { display: grid; gap: 19px; }
+.welcome + .conversation:not(:empty) { margin-top: 19px; }
+.turn { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.turn-content { min-width: 0; max-width: 100%; }
+.turn.is-user { flex-direction: row-reverse; }
+.is-user .turn-content { max-width: 84%; }
+.turn-avatar {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
-.user-avatar {
-  background: #0f172a;
-  color: #fff;
-}
+.is-user .turn-avatar { background: var(--accent-warm-soft); color: var(--accent-warm); font-size: 12px; }
+.turn-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 25px; margin-bottom: 3px; color: var(--text-secondary); font-size: 11px; }
+.is-user .turn-meta { justify-content: flex-end; }
+.turn-meta time { font-size: 10px; }
+.md-prose { max-width: 100%; font-size: 14px; }
 
-.ai-avatar {
-  background: linear-gradient(135deg, #4f46e5, #7c3aed);
-  color: #fff;
-}
-
-.bubble-wrap {
-  max-width: 82%;
-}
-
-.turn-row.is-user .bubble-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-}
-
-.bubble-meta {
-  font-size: 11px;
-  color: var(--agent-text-muted);
-  margin-bottom: 4px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.bubble {
-  padding: 10px 14px;
-  border-radius: 12px;
-  font-size: 13.5px;
+.user-bubble {
+  padding: 9px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px 3px 12px 12px;
+  background: var(--accent-warm-soft);
+  font-size: 13px;
   line-height: 1.65;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
-  background: var(--agent-surface);
-  border: 1px solid var(--agent-border);
-  color: var(--agent-text);
-  box-shadow: var(--agent-shadow-sm);
-}
-
-.turn-row.is-user .bubble {
-  background: var(--agent-primary);
-  border-color: var(--agent-primary);
-  color: #fff;
 }
 
 .agent-card {
-  background: var(--agent-surface);
-  border: 1px solid var(--agent-border);
-  border-radius: var(--agent-radius);
-  padding: 14px 16px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  background: var(--bg-elevated);
   box-shadow: var(--agent-shadow-sm);
 }
 
-.agent-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
+.card-heading, .card-label, .intent-footer { display: flex; align-items: center; gap: 7px; }
+.card-heading, .intent-footer { justify-content: space-between; flex-wrap: wrap; }
+.card-heading { margin-bottom: 12px; }
+.card-label { flex-wrap: wrap; }
+.card-label h2 { margin: 0; font-size: 13px; }
+.card-icon { color: var(--accent); font-size: 16px; }
+.intent-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 0; }
+.intent-grid > div { padding: 8px 9px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-canvas); }
+.intent-grid dt, .key-points { color: var(--text-secondary); font-size: 11px; }
+.intent-grid dd { margin: 3px 0 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.missing { color: var(--status-warning); }
+.key-points { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.intent-json { padding: 10px; max-height: 200px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-sidebar); font-size: 11px; }
+.intent-footer { margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--border-subtle); }
+.intent-hint { font-size: 11px; }
+.intent-hint:not(.missing) { color: var(--text-secondary); }
+.intent-footer :deep(.el-button) { margin-left: auto; }
 
-.agent-card-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.step-icon {
-  color: var(--agent-primary);
-}
-
-.intent-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.intent-field {
-  background: var(--agent-bg);
-  padding: 7px 10px;
-  border-radius: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.field-k {
-  font-size: 11px;
-  color: var(--agent-text-muted);
-}
-
-.field-v {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--agent-text);
-}
-
-.field-v.missing {
-  color: var(--agent-danger);
-  font-weight: 500;
-}
-
-.kp-row {
-  margin-bottom: 10px;
-  font-size: 12px;
-}
-
-.intent-json {
-  background: #0f172a;
-  color: #e2e8f0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  font-size: 11.5px;
-  max-height: 200px;
-  overflow: auto;
-  margin: 8px 0 12px;
-}
-
-.intent-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--agent-border);
-}
-
-.missing-tip {
-  font-size: 12px;
-  color: var(--agent-warning);
-}
-
-.ready-tip {
-  font-size: 12px;
-  color: var(--agent-success);
-}
-
-.task-id-tag {
-  font-size: 11px;
-  color: var(--agent-text-muted);
-}
-
-.pipeline-steps {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
-}
-
-.pipeline-step {
-  font-size: 11.5px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: var(--agent-bg);
-  color: var(--agent-text-muted);
+.pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 0; margin: 0 0 10px; list-style: none; }
+.pipeline li {
   display: flex;
   align-items: center;
   gap: 5px;
-}
-
-.pipeline-step.done {
-  background: #ecfdf5;
-  color: #059669;
-  font-weight: 600;
-}
-
-.pipeline-step.active {
-  background: var(--agent-primary-soft);
-  color: var(--agent-primary);
-  font-weight: 600;
-}
-
-.pipeline-step.failed {
-  background: #fef2f2;
-  color: #dc2626;
-}
-
-.workflow-msg {
-  font-size: 12px;
-  color: var(--agent-text-secondary);
-}
-
-.artifact-banner {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--agent-primary-soft);
-  border: 1px solid #c7d2fe;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.artifact-title {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--agent-primary);
-}
-
-.artifact-sub {
+  min-width: 0;
+  padding: 6px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 7px;
+  color: var(--text-secondary);
   font-size: 11px;
-  color: var(--agent-text-secondary);
+  line-height: 1.4;
 }
 
-.composer-wrap {
-  padding: 10px 24px 16px;
-  flex-shrink: 0;
-}
+.pipeline li[data-state="done"] { background: var(--status-success-soft); color: var(--status-success); border-style: solid; }
+.pipeline li[data-state="active"] { background: var(--accent-soft); color: var(--accent); border-style: solid; }
+.pipeline li[data-state="failed"] { background: var(--status-danger-soft); color: var(--status-danger); border-style: solid; }
+.step-marker { display: grid; flex: 0 0 17px; height: 17px; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; font-size: 10px; }
+.workflow-message { margin-top: 6px; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.artifact-ready { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding: 9px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--accent-soft); }
+.ready-icon { display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid var(--border-strong); border-radius: 50%; color: var(--accent); }
+.ready-copy { flex: 1; min-width: 0; color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
+.ready-copy .mono { margin-top: 3px; color: var(--text-secondary); font-size: 10px; }
+.artifact-ready :deep(.el-button) { margin-left: auto; }
+.thinking { display: flex; align-items: center; gap: 7px; color: var(--accent); font-size: 12px; }
 
-.composer-box {
-  max-width: 760px;
-  margin: 0 auto;
-  background: var(--agent-surface);
-  border: 1px solid var(--agent-border-strong);
-  border-radius: 14px;
-  padding: 10px 12px;
-  box-shadow: var(--agent-shadow-md);
-}
-
-.composer-box:focus-within {
-  border-color: var(--agent-primary);
-}
-
-.context-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding-bottom: 8px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid var(--agent-surface-subtle);
-}
-
-.context-prefix {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--agent-primary);
-  background: var(--agent-primary-soft);
-  padding: 2px 7px;
-  border-radius: 6px;
-}
-
-.context-empty {
-  font-size: 11.5px;
-  color: var(--agent-text-muted);
-}
-
-.composer-input :deep(.el-textarea__inner) {
-  border: none;
-  box-shadow: none;
-  padding: 2px 0;
-  font-size: 13.5px;
+.composer-wrap { flex-shrink: 0; padding: 8px clamp(9px, 4cqi, 36px) max(13px, env(safe-area-inset-bottom)); }
+.composer { max-width: 720px; margin: 0 auto; padding: 8px 10px 9px; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--bg-surface); box-shadow: var(--agent-shadow-md); }
+.composer:focus-within { border-color: var(--accent); }
+.composer-context { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; max-height: 84px; overflow: auto; padding: 3px 3px 6px; border-bottom: 1px solid var(--border-subtle); }
+.context-action, .material-chip { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 7px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 11px; cursor: pointer; }
+.context-action:hover, .material-chip:hover { border-color: var(--accent); }
+.material-chip > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-hint { color: var(--text-secondary); font-size: 11px; }
+.composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 50px;
+  max-height: 125px;
+  field-sizing: content;
+  resize: none;
+  padding: 7px 4px;
+  border: 0;
+  border-radius: 3px;
   background: transparent;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
 }
 
-.composer-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 8px;
+.composer textarea::placeholder { color: var(--text-muted); }
+.composer-toolbar, .composer-tools { display: flex; align-items: center; gap: 4px; }
+.composer-toolbar { justify-content: space-between; margin-top: 6px; }
+.composer-tools :deep(.el-button) { margin: 0; padding-inline: 5px; }
+.shortcut { margin-left: auto; margin-right: 5px; color: var(--text-secondary); font-size: 10px; }
+.send-button { display: flex; align-items: center; gap: 5px; margin-left: auto; padding: 6px 9px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent); color: var(--accent-contrast); font-size: 12px; cursor: pointer; }
+.send-button:hover:not(:disabled) { background: var(--accent-hover); }
+.send-button:disabled { background: var(--bg-subtle); border-color: var(--border-subtle); color: var(--text-secondary); cursor: not-allowed; }
+
+@container chat (max-width: 470px) {
+  .starter-grid { grid-template-columns: 1fr; }
+  .starter-card { gap: 4px; padding: 8px 10px; }
+  .starter-preview { -webkit-line-clamp: 1; padding-top: 3px; }
+  .pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shortcut { display: none; }
 }
 
-.toolbar-left,
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+@media (max-width: 1023.98px) {
+  .mobile-menu { display: inline-flex; padding: 5px; }
+}
+
+@container chat (max-width: 330px) {
+  .session-id { display: none; }
+  .chat-actions :deep(.el-icon) { display: none; }
+  .chat-actions :deep(.el-icon + span) { margin-left: 0; }
 }
 </style>

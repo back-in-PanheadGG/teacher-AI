@@ -1,0 +1,201 @@
+@layer vendor;
+@layer tokens, base, components, utilities;
+@import 'element-plus/dist/index.css' layer(vendor);
+
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+    --bg-canvas: #F6F4EF;
+    --bg-sidebar: #EFECE5;
+    --bg-surface: #FFFFFF;
+    --bg-subtle: #EAE6DD;
+    --bg-elevated: #FFFDF9;
+    --border-subtle: rgba(28, 25, 23, 0.08);
+    --border-strong: rgba(28, 25, 23, 0.16);
+    --text-primary: #1C1917;
+    --text-secondary: #57534E;
+    --text-muted: #78716C;
+    --accent: #0F766E;
+    --accent-hover: #115E59;
+    --accent-soft: rgba(15, 118, 110, 0.10);
+    --accent-contrast: #FFFFFF;
+    --accent-warm: #C2410C;
+    --accent-warm-soft: rgba(194, 65, 12, 0.10);
+    --status-success: #15803D;
+    --status-success-soft: rgba(21, 128, 61, 0.10);
+    --status-warning: #B45309;
+    --status-warning-soft: rgba(180, 83, 9, 0.10);
+    --status-danger: #BE123C;
+    --status-danger-soft: rgba(190, 18, 60, 0.10);
+    --scroll-thumb: #B7AEA0;
+    --shadow-color: rgba(43, 34, 25, 0.09);
+
+    --font-serif: 'Georgia', 'Songti SC', 'Noto Serif SC', 'STSong', serif;
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --agent-bg: var(--bg-canvas);
+    --agent-surface: var(--bg-surface);
+    --agent-surface-subtle: var(--bg-subtle);
+    --agent-border: var(--border-subtle);
+    --agent-border-strong: var(--border-strong);
+    --agent-text: var(--text-primary);
+    --agent-text-secondary: var(--text-secondary);
+    --agent-text-muted: var(--text-muted);
+    --agent-primary: var(--accent);
+    --agent-primary-soft: var(--accent-soft);
+    --agent-success: var(--status-success);
+    --agent-warning: var(--status-warning);
+    --agent-danger: var(--status-danger);
+    --agent-radius: 12px;
+    --agent-shadow-sm: 0 1px 3px var(--shadow-color);
+    --agent-shadow-md: 0 8px 24px var(--shadow-color);
+
+    --el-color-primary: var(--accent);
+    --el-color-primary-dark-2: var(--accent-hover);
+    --el-color-primary-light-3: var(--accent-hover);
+    --el-color-primary-light-5: var(--accent-soft);
+    --el-color-primary-light-7: var(--accent-soft);
+    --el-color-primary-light-8: var(--accent-soft);
+    --el-color-primary-light-9: var(--accent-soft);
+    --el-color-success: var(--status-success);
+    --el-color-success-light-9: var(--status-success-soft);
+    --el-color-warning: var(--status-warning);
+    --el-color-warning-light-9: var(--status-warning-soft);
+    --el-color-danger: var(--status-danger);
+    --el-color-danger-light-9: var(--status-danger-soft);
+    --el-color-error: var(--status-danger);
+    --el-color-error-light-9: var(--status-danger-soft);
+    --el-color-info: var(--text-secondary);
+    --el-color-info-light-9: var(--bg-subtle);
+    --el-bg-color: var(--bg-surface);
+    --el-bg-color-page: var(--bg-canvas);
+    --el-bg-color-overlay: var(--bg-elevated);
+    --el-fill-color-blank: var(--bg-surface);
+    --el-fill-color-extra-light: var(--bg-elevated);
+    --el-fill-color-lighter: var(--bg-canvas);
+    --el-fill-color-light: var(--bg-subtle);
+    --el-fill-color: var(--bg-subtle);
+    --el-fill-color-dark: var(--bg-sidebar);
+    --el-fill-color-darker: var(--bg-sidebar);
+    --el-text-color-primary: var(--text-primary);
+    --el-text-color-regular: var(--text-secondary);
+    --el-text-color-secondary: var(--text-muted);
+    --el-text-color-placeholder: var(--text-muted);
+    --el-text-color-disabled: var(--text-muted);
+    --el-border-color: var(--border-strong);
+    --el-border-color-light: var(--border-subtle);
+    --el-border-color-lighter: var(--border-subtle);
+    --el-border-color-extra-light: var(--border-subtle);
+    --el-border-color-dark: var(--border-strong);
+    --el-border-color-darker: var(--border-strong);
+    --el-border-radius-base: 10px;
+    --el-box-shadow: var(--agent-shadow-md);
+    --el-box-shadow-light: var(--agent-shadow-md);
+    --el-box-shadow-lighter: var(--agent-shadow-sm);
+    --el-mask-color: rgba(20, 20, 19, 0.48);
+  }
+
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+  :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+  @supports not (color: light-dark(white, black)) {
+    @media (prefers-color-scheme: dark) {
+      :root:not(:has(> head > meta[name="color-scheme"][content="light"])) {
+        --bg-canvas: #141413;
+        --bg-sidebar: #1A1917;
+        --bg-surface: #201F1D;
+        --bg-subtle: #292724;
+        --bg-elevated: #242320;
+        --border-subtle: rgba(245, 243, 238, 0.09);
+        --border-strong: rgba(245, 243, 238, 0.18);
+        --text-primary: #F5F3EE;
+        --text-secondary: #B8B2A8;
+        --text-muted: #857F76;
+        --accent: #2DD4BF;
+        --accent-hover: #14B8A6;
+        --accent-soft: rgba(45, 212, 191, 0.14);
+        --accent-contrast: #042F2E;
+        --accent-warm: #FB923C;
+        --accent-warm-soft: rgba(251, 146, 60, 0.14);
+        --status-success: #4ADE80;
+        --status-success-soft: rgba(74, 222, 128, 0.14);
+        --status-warning: #FBBF24;
+        --status-warning-soft: rgba(251, 191, 36, 0.14);
+        --status-danger: #FB7185;
+        --status-danger-soft: rgba(251, 113, 133, 0.14);
+        --scroll-thumb: #615950;
+        --shadow-color: rgba(0, 0, 0, 0.34);
+      }
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      --bg-canvas: #141413;
+      --bg-sidebar: #1A1917;
+      --bg-surface: #201F1D;
+      --bg-subtle: #292724;
+      --bg-elevated: #242320;
+      --border-subtle: rgba(245, 243, 238, 0.09);
+      --border-strong: rgba(245, 243, 238, 0.18);
+      --text-primary: #F5F3EE;
+      --text-secondary: #B8B2A8;
+      --text-muted: #857F76;
+      --accent: #2DD4BF;
+      --accent-hover: #14B8A6;
+      --accent-soft: rgba(45, 212, 191, 0.14);
+      --accent-contrast: #042F2E;
+      --accent-warm: #FB923C;
+      --accent-warm-soft: rgba(251, 146, 60, 0.14);
+      --status-success: #4ADE80;
+      --status-success-soft: rgba(74, 222, 128, 0.14);
+      --status-warning: #FBBF24;
+      --status-warning-soft: rgba(251, 191, 36, 0.14);
+      --status-danger: #FB7185;
+      --status-danger-soft: rgba(251, 113, 133, 0.14);
+      --scroll-thumb: #615950;
+      --shadow-color: rgba(0, 0, 0, 0.34);
+    }
+  }
+
+  @supports (color: light-dark(white, black)) {
+    :root {
+      --bg-canvas: light-dark(#F6F4EF, #141413);
+      --bg-sidebar: light-dark(#EFECE5, #1A1917);
+      --bg-surface: light-dark(#FFFFFF, #201F1D);
+      --bg-subtle: light-dark(#EAE6DD, #292724);
+      --bg-elevated: light-dark(#FFFDF9, #242320);
+      --border-subtle: light-dark(rgba(28, 25, 23, 0.08), rgba(245, 243, 238, 0.09));
+      --border-strong: light-dark(rgba(28, 25, 23, 0.16), rgba(245, 243, 238, 0.18));
+      --text-primary: light-dark(#1C1917, #F5F3EE);
+      --text-secondary: light-dark(#57534E, #B8B2A8);
+      --text-muted: light-dark(#78716C, #857F76);
+      --accent: light-dark(#0F766E, #2DD4BF);
+      --accent-hover: light-dark(#115E59, #14B8A6);
+      --accent-soft: light-dark(rgba(15, 118, 110, 0.10), rgba(45, 212, 191, 0.14));
+      --accent-contrast: light-dark(#FFFFFF, #042F2E);
+      --accent-warm: light-dark(#C2410C, #FB923C);
+      --accent-warm-soft: light-dark(rgba(194, 65, 12, 0.10), rgba(251, 146, 60, 0.14));
+      --status-success: light-dark(#15803D, #4ADE80);
+      --status-success-soft: light-dark(rgba(21, 128, 61, 0.10), rgba(74, 222, 128, 0.14));
+      --status-warning: light-dark(#B45309, #FBBF24);
+      --status-warning-soft: light-dark(rgba(180, 83, 9, 0.10), rgba(251, 191, 36, 0.14));
+      --status-danger: light-dark(#BE123C, #FB7185);
+      --status-danger-soft: light-dark(rgba(190, 18, 60, 0.10), rgba(251, 113, 133, 0.14));
+      --scroll-thumb: light-dark(#B7AEA0, #615950);
+      --shadow-color: light-dark(rgba(43, 34, 25, 0.09), rgba(0, 0, 0, 0.34));
+    }
+  }
+
+  @supports (color: color-mix(in srgb, white, black)) {
+    :root {
+      --el-color-primary-light-3: color-mix(in srgb, var(--accent) 88%, var(--bg-surface));
+      --el-color-primary-light-5: color-mix(in srgb, var(--accent) 50%, var(--bg-surface));
+      --el-color-primary-light-7: color-mix(in srgb, var(--accent) 30%, var(--bg-surface));
+      --el-color-primary-light-8: color-mix(in srgb, var(--accent) 20%, var(--bg-surface));
+      --el-color-success-light-8: var(--status-success-soft);
+      --el-color-warning-light-8: var(--status-warning-soft);
+      --el-color-danger-light-8: var(--status-danger-soft);
+      --el-color-error-light-8: var(--status-danger-soft);
+      --el-color-info-light-8: var(--border-subtle);
+    }
+  }
+}
