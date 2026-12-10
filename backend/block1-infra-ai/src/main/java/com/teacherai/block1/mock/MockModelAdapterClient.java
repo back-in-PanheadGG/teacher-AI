@@ -5,8 +5,12 @@ import com.teacherai.block1.service.ModelLogService;
 import com.teacherai.contract.chat.IntentSnapshotDTO;
 import com.teacherai.contract.lesson.BlockType;
 import com.teacherai.contract.lesson.CodePayloadDTO;
+import com.teacherai.contract.lesson.CodeVariantDTO;
+import com.teacherai.contract.lesson.ExerciseOptionDTO;
+import com.teacherai.contract.lesson.ExercisePayloadDTO;
 import com.teacherai.contract.lesson.LessonBlockDTO;
 import com.teacherai.contract.lesson.LessonCandidateDTO;
+import com.teacherai.contract.lesson.TermGlossDTO;
 import com.teacherai.contract.model.ChatRequest;
 import com.teacherai.contract.model.FrameSummaryDTO;
 import com.teacherai.contract.model.ModelAdapterClient;
@@ -164,6 +168,14 @@ public class MockModelAdapterClient implements ModelAdapterClient {
                     curr = curr.next
                 print("done, sum =", total)
                 """;
+        TermGlossDTO accumulator = new TermGlossDTO("累加器", "保存遍历中已处理元素的累计值。",
+                "像记账本的当前余额，每记一笔都在原余额上加。");
+        CodeVariantDTO replaceTotal = new CodeVariantDTO(
+                "replace-total", "覆盖总和",
+                "第 10 行把累加改为赋值。",
+                pythonCode.replace("total += curr.val", "total = curr.val"),
+                List.of(10),
+                "基准代码输出 60。改为覆盖后，只会保留最后一个结点的值 30。");
         return new LessonCandidateDTO(
                 "数据结构：单链表原理与操作（45 分钟教案）",
                 List.of("掌握单链表结点的逻辑结构与存储特征", "理解插入和删除时的指针修改顺序", "能够通过断点调试观察链表遍历过程"),
@@ -190,9 +202,22 @@ public class MockModelAdapterClient implements ModelAdapterClient {
                                 "blk_code_01",
                                 BlockType.CODE,
                                 "三、课堂代码互动：单链表遍历求和",
-                                "可在「代码互动调试」标签页勾选第 9~11 行断点，单步观察 `curr.val` 与 `total` 的实时变化。",
-                                new CodePayloadDTO("python", pythonCode),
-                                List.of("chunk-demo-03")
+                                "在第 10 行暂停，单步观察累加器 `total` 如何保留之前的求和结果。",
+                                new CodePayloadDTO("python", pythonCode, List.of(10, 13),
+                                        List.of(replaceTotal), "python demo.py"),
+                                List.of("chunk-demo-03"), "03 / 断点实验", "TIP", null, List.of(accumulator)
+                        ),
+                        new LessonBlockDTO(
+                                "blk_predict_01",
+                                BlockType.EXERCISE,
+                                "预测遍历输出",
+                                "先根据基准代码和变体预测输出，再用断点验证。",
+                                null,
+                                List.of(), "04 / 预测自测", null,
+                                new ExercisePayloadDTO("把第 10 行改为普通赋值时，程序输出的总和是多少？",
+                                        List.of(new ExerciseOptionDTO("A", "60"), new ExerciseOptionDTO("B", "30")),
+                                        "B", "每次迭代都会覆盖 total，最后只剩下结点 30 的值。", "对照代码第 10 行。"),
+                                List.of()
                         ),
                         new LessonBlockDTO(
                                 "blk_summary_01",
