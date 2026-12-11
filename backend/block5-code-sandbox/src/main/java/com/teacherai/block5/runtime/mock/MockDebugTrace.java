@@ -2,11 +2,27 @@ package com.teacherai.block5.runtime.mock;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-/** Fixed teaching traces. Source matching only selects a trace and never runs code. */
+/**
+ * Fixed teaching traces. Source matching only selects a trace and never runs code.
+ *
+ * <p>内置两条教学轨迹（单链表逐结点累加 / 数组求和），并对其余任意 customCode
+ * 提供逐行的通用模拟：按赋值语句推演局部变量、按 print 语句生成标准输出，
+ * 仅用于零依赖的课堂演示，不执行任何真实代码。</p>
+ */
 record MockDebugTrace(List<Frame> frames, Map<String, String> finalLocals, String finalOutput) {
+
+    private static final int MAX_VALUE_LEN = 200;
+    /** 简单赋值：name = expr（排除 == 比较）。 */
+    private static final Pattern ASSIGN = Pattern.compile("^([A-Za-z_]\\w*)\\s*=\\s*(?!=)(.+)$");
+    /** 简单 print：print(expr)。 */
+    private static final Pattern PRINT = Pattern.compile("^print\\((.+)\\)$");
+
     private static final String LINKED_LIST = """
             class Node:
                 def __init__(self, val, nxt=None):
@@ -39,21 +55,74 @@ record MockDebugTrace(List<Frame> frames, Map<String, String> finalLocals, Strin
 
     static MockDebugTrace forSource(String language, String source) {
         if ("python".equalsIgnoreCase(language)) {
-            String normalized = source.replace("\r\n", "\n").stripTrailing();
-            if (LINKED_LIST.equals(normalized)) return linkedList(true);
-            if (LINKED_LIST.replace("total += curr.val", "total = curr.val").equals(normalized)) {
-                return linkedList(false);
+            String normalized = source == null ? "" : source.replace("\r\n", "\n").stripTrailing();
+            if (!normalized.isEmpty()) {
+                if (LINKED_LIST.equals(normalized)) {
+                    return linkedList(true);
+                }
+                if (LINKED_LIST.replace("total += curr.val", "total = curr.val").equals(normalized)) {
+                    return linkedList(false);
+                }
+                if (ARRAY.equals(normalized)) {
+                    return array();
+                }
             }
-            if (ARRAY.equals(normalized)) return array();
         }
-        List<String> lines = Arrays.asList(source.split("\\R", -1));
+        return generic(source);
+    }
+
+    /**
+     * 通用逐行模拟：为任意 customCode（含单变量对照变体）提供稳定的暂停点、逐步变化的
+     * 局部变量与标准输出增量，保证没有 codeBlockId 时代码仍可单步演示。
+     */
+    private static MockDebugTrace generic(String source) {
+        List<String> lines = source == null
+                ? List.of()
+                : Arrays.asList(source.replace("\r\n", "\n").split("\\R", -1));
         List<Frame> frames = new ArrayList<>();
+        Map<String, String> vars = new LinkedHashMap<>();
+        StringBuilder pending = new StringBuilder();
         for (int index = 0; index < lines.size(); index++) {
-            if (!lines.get(index).isBlank()) {
-                frames.add(new Frame(index + 1, Map.of()));
+            String raw = lines.get(index);
+            if (raw.isBlank()) {
+                continue;
+            }
+            // 暂停点快照：当前行执行前的可见局部变量与已产生的输出
+            frames.add(new Frame(index + 1, new LinkedHashMap<>(vars), pending.toString()));
+            pending.setLength(0);
+            String trimmed = raw.strip();
+            Matcher assign = ASSIGN.matcher(trimmed);
+            if (assign.matches()) {
+                vars.put(assign.group(1), truncate(assign.group(2).strip()));
+            }
+            Matcher print = PRINT.matcher(trimmed);
+            if (print.matches()) {
+                pending.append(render(print.group(1).strip(), vars)).append('\n');
             }
         }
-        return new MockDebugTrace(frames, Map.of(), "");
+        Map<String, String> finals = new LinkedHashMap<>(vars);
+        return new MockDebugTrace(frames, finals, pending.toString());
+    }
+
+    private static String render(String expr, Map<String, String> vars) {
+        String e = expr.strip();
+        if (e.length() >= 2) {
+            char quote = e.charAt(0);
+            if ((quote == '"' || quote == '\'') && e.charAt(e.length() - 1) == quote) {
+                return e.substring(1, e.length() - 1);
+            }
+        }
+        if (vars.containsKey(e)) {
+            return vars.get(e);
+        }
+        return e;
+    }
+
+    private static String truncate(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= MAX_VALUE_LEN ? value : value.substring(0, MAX_VALUE_LEN);
     }
 
     private static MockDebugTrace linkedList(boolean accumulate) {
