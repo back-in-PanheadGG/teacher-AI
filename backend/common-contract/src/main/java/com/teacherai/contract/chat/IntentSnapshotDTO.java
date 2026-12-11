@@ -9,5 +9,15 @@ public record IntentSnapshotDTO(
         List<String> keyPoints,         // 核心知识点列表（必填，至少 1 项）
         List<String> boundMaterialIds,  // 绑定的参考资料 ID 列表
         boolean needCodeDemo,           // 是否需要生成互动代码示例块
-        List<String> missingFields      // 当前缺失的必填项清单（空列表代表可生成）
-) {}
+        List<String> missingFields,     // 当前缺失的必填项清单（空列表代表可生成）
+        String priorKnowledge,
+        String painPoint,
+        String expectedOutcome
+) {
+    public IntentSnapshotDTO(String topic, String targetAudience, Integer durationMinutes,
+                             List<String> keyPoints, List<String> boundMaterialIds,
+                             boolean needCodeDemo, List<String> missingFields) {
+        this(topic, targetAudience, durationMinutes, keyPoints, boundMaterialIds, needCodeDemo,
+                missingFields, null, null, null);
+    }
+}
