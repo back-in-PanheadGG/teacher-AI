@@ -4,11 +4,21 @@ function escapeHtml(text) {
   return text.replace(/[&<>"']/g, (char) => entities[char])
 }
 
-const fence = /^ {0,3}(`{3,}|~{3,})[\t ]*(\S*)[^\n]*$/
-const heading = /^ {0,3}(#{1,3})\s+(.+)$/
-const listItem = /^ {0,3}([-+*]|\d+[.)])\s+(.+)$/
+const fence = /^ {0,3}(`{3,}|~{3,})/
+const heading = /^ {0,3}(#{1,3})(?=\s)/
+const listItem = /^ {0,3}([-+*]|\d+[.)])(?=\s)/
 const quote = /^ {0,3}&gt; ?(.*)$/
-const blockStarts = [fence, heading, listItem, quote]
+
+function readTextBlock(line, pattern) {
+  const match = line.match(pattern)
+  if (!match) return null
+  const text = line.slice(match[0].length).trimStart()
+  return text ? [match[1], text] : null
+}
+
+function startsBlock(line) {
+  return fence.test(line) || quote.test(line) || readTextBlock(line, heading) || readTextBlock(line, listItem)
+}
 
 function termDecorator(terms) {
   if (!terms.length) return (text) => text
@@ -49,11 +59,12 @@ export function renderMarkdown(text, terms = []) {
     if (!line.trim()) continue
 
     const opening = line.match(fence)
-    const title = line.match(heading)
-    const item = line.match(listItem)
+    const title = readTextBlock(line, heading)
+    const item = readTextBlock(line, listItem)
 
     if (opening) {
-      const [, marker, language] = opening
+      const [, marker] = opening
+      const language = line.slice(opening[0].length).trimStart().match(/^\S+/)?.[0]
       const end = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`)
       const code = []
       while (i < lines.length && !end.test(lines[i])) code.push(lines[i++])
@@ -63,17 +74,17 @@ export function renderMarkdown(text, terms = []) {
         `<button type="button" data-copy-code>复制</button></div><pre><code>${code.join('\n')}</code></pre></div>`,
       )
     } else if (title) {
-      const level = title[1].length
-      blocks.push(`<h${level}>${renderInline(title[2])}</h${level}>`)
+      const level = title[0].length
+      blocks.push(`<h${level}>${renderInline(title[1])}</h${level}>`)
     } else if (item) {
-      const ordered = /^\d/.test(item[1])
+      const ordered = /^\d/.test(item[0])
       const tag = ordered ? 'ol' : 'ul'
-      const start = ordered ? ` start="${item[1].slice(0, -1)}"` : ''
-      const items = [item[2]]
+      const start = ordered ? ` start="${item[0].slice(0, -1)}"` : ''
+      const items = [item[1]]
       while (i < lines.length) {
-        const next = lines[i].match(listItem)
-        if (!next || /^\d/.test(next[1]) !== ordered) break
-        items.push(next[2])
+        const next = readTextBlock(lines[i], listItem)
+        if (!next || /^\d/.test(next[0]) !== ordered) break
+        items.push(next[1])
         i++
       }
       blocks.push(`<${tag}${start}>${items.map((value) => `<li>${renderInline(value)}</li>`).join('')}</${tag}>`)
@@ -84,7 +95,7 @@ export function renderMarkdown(text, terms = []) {
     } else {
       const paragraph = [line]
       while (i < lines.length && lines[i].trim() &&
-        !blockStarts.some((pattern) => pattern.test(lines[i]))) {
+        !startsBlock(lines[i])) {
         paragraph.push(lines[i++])
       }
       blocks.push(`<p>${paragraph.map(renderInline).join('<br>')}</p>`)

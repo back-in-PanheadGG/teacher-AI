@@ -170,7 +170,7 @@ export function useDebugSession(getContext) {
 
   function resetDebugContext() {
     guard.invalidate()
-    stopAndCloseDebug()
+    void stopAndCloseDebug()
     const { payload, variant } = getContext()
     breakpoints.value = suggestedBreakpoints(payload, variant?.sourceCode || payload?.sourceCode, variant?.modifiedLines)
     starting.value = false
@@ -193,7 +193,7 @@ export function useDebugSession(getContext) {
   ], resetDebugContext, { immediate: true })
   onBeforeUnmount(() => {
     guard.invalidate()
-    stopAndCloseDebug()
+    void stopAndCloseDebug()
   })
 
   return {

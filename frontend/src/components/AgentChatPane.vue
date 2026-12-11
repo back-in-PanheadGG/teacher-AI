@@ -360,7 +360,7 @@ async function sendChatMessage(content, inputType = 'TEXT') {
   const payload = { content, inputType, boundMaterialIds: props.boundMaterialIds }
   let sent = false
   sending.value = true
-  scrollToBottom()
+  void scrollToBottom()
 
   try {
     if (sessionRequest || !sessionId.value) await initSession()
@@ -381,7 +381,7 @@ async function sendChatMessage(content, inputType = 'TEXT') {
   } finally {
     if (revision === projectRevision) {
       sending.value = false
-      scrollToBottom()
+      void scrollToBottom()
     }
   }
   return sent
@@ -447,7 +447,7 @@ watch(() => props.latestTaskEvent, (event) => {
     generating.value = true
     sessionStatus.value = 'GENERATING'
   }
-  scrollToBottom()
+  void scrollToBottom()
 })
 
 onBeforeUnmount(() => {

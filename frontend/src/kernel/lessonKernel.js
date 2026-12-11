@@ -136,7 +136,9 @@ function equalValue(previous, next) {
 export function computeLocalsDiff(prevLocals = {}, nextLocals = {}) {
   const previous = prevLocals || {}
   const next = nextLocals || {}
-  return [...new Set([...Object.keys(previous), ...Object.keys(next)])].sort().map((key) => ({
+  const keys = [...new Set([...Object.keys(previous), ...Object.keys(next)])]
+  keys.sort((a, b) => a.localeCompare(b, 'en'))
+  return keys.map((key) => ({
     key,
     value: Object.hasOwn(next, key) ? next[key] : undefined,
     prevValue: Object.hasOwn(previous, key) ? previous[key] : undefined,

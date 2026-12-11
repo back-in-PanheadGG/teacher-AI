@@ -119,11 +119,11 @@ async function main() {
       if (jars.length !== 1) throw new Error('演示构建目录应包含一个 app-bootstrap JAR')
       child = spawn('java', ['-jar', fileURLToPath(new URL(jars[0], artifacts)),
         `--server.port=${backend.port}`, `--server.address=${host}`,
+        `--teacherai.mock.block2-rag=${process.env.TEACHERAI_MOCK_BLOCK2_RAG === 'true'}`,
         '--app.infra.storage-root=./app-bootstrap/target/demo/storage'], {
         cwd: backendDirectory,
         stdio: 'inherit',
         windowsHide: true,
-        env: { ...process.env, TEACHERAI_MOCK_BLOCK2_RAG: process.env.TEACHERAI_MOCK_BLOCK2_RAG ?? 'false' },
       })
       const processExit = once(child, 'exit').then(([code]) => {
         throw new Error(`后端已退出（退出码 ${code}）`)

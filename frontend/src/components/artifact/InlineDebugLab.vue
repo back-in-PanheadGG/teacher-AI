@@ -35,7 +35,7 @@
       </div>
       <p v-if="payload.runCommandHint" class="run-hint">本地运行 <code>{{ payload.runCommandHint }}</code></p>
       <div class="dbg-body">
-        <div class="dbg-source" tabindex="0" aria-label="实验源代码">
+        <div class="dbg-source" aria-label="实验源代码">
           <div v-for="(line, index) in codeLines" :key="index" class="dbg-line"
             :class="{ 'is-bp': breakpoints.includes(index + 1), 'is-exec': currentLine === index + 1,
               'is-modified': modifiedLines.has(index + 1) }">

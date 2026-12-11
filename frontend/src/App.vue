@@ -73,12 +73,12 @@
           @open-course-starter="openCourseStarter"
         />
 
-        <div
+        <button
           v-if="!narrowScreen && canvasVisible"
+          type="button"
           class="split-resizer"
           :class="{ dragging: resizing }"
           role="separator"
-          tabindex="0"
           aria-label="调整画布宽度"
           aria-orientation="vertical"
           aria-controls="workspace-canvas"
@@ -300,7 +300,7 @@ function connectProjectSse(projectId) {
       if (taskEvents.value.length > MAX_TASK_EVENTS) taskEvents.value.pop()
       if (data.taskType === 'PARSE') {
         activeParseTask.value = data
-        if (['SUCCEEDED', 'FAILED', 'RUNNING'].includes(data.status)) loadMaterials()
+        if (['SUCCEEDED', 'FAILED', 'RUNNING'].includes(data.status)) void loadMaterials()
       }
     },
   })
@@ -354,7 +354,7 @@ async function handleProjectSwitch(projectId) {
 }
 
 function handleLessonGenerated(payload) {
-  handleOpenVersion(payload?.versionId)
+  return handleOpenVersion(payload?.versionId)
 }
 
 async function handleOpenVersion(versionId) {
@@ -420,8 +420,8 @@ onMounted(() => {
     workAreaWidth.value = entry.contentRect.width
   })
   resizeObserver.observe(workArea.value)
-  loadProjects()
-  loadSystemInfo()
+  void loadProjects()
+  void loadSystemInfo()
 })
 
 onBeforeUnmount(() => {
@@ -454,6 +454,9 @@ onBeforeUnmount(() => {
 .split-resizer {
   position: relative;
   flex: 0 0 6px;
+  padding: 0;
+  border: 0;
+  background: none;
   z-index: 2;
   cursor: col-resize;
   touch-action: none;
