@@ -26,7 +26,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -128,9 +130,9 @@ class Block2PipelineIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.total").value(3))
-                .andExpect(jsonPath("$.data.items[0].sourceLocator").value("第 1 页"))
-                .andExpect(jsonPath("$.data.items[1].sourceLocator").value("第 2 页"))
-                .andExpect(jsonPath("$.data.items[2].sourceLocator").value("第 3 页"))
+                .andExpect(jsonPath("$.data.items[0].sourceLocator").value("P.1"))
+                .andExpect(jsonPath("$.data.items[1].sourceLocator").value("P.2"))
+                .andExpect(jsonPath("$.data.items[2].sourceLocator").value("P.3"))
                 .andExpect(jsonPath("$.data.items[1].materialName").value("数据结构第2章.pdf"));
 
         mockMvc.perform(get("/api/projects/{projectId}/materials", projectId).header("X-Teacher-Id", TEACHER))
@@ -173,11 +175,11 @@ class Block2PipelineIntegrationTest {
 
         String query = "在结点 p 后插入新结点 s 时指针的修改顺序";
 
-        // ① 只绑定 PDF：Top-3 第一条必须命中“第 2 页”（插入与删除那一页）
+        // ① 只绑定 PDF：Top-3 第一条必须命中 P.2（插入与删除那一页）
         List<EvidenceChunkDTO> pdfEvidence = knowledgeRetrievalService.searchEvidence(
                 projectId, query, List.of(pdfId), 3);
         assertThat(pdfEvidence).isNotEmpty();
-        assertThat(pdfEvidence.get(0).sourceLocator()).isEqualTo("第 2 页");
+        assertThat(pdfEvidence.get(0).sourceLocator()).isEqualTo("P.2");
         assertThat(pdfEvidence.get(0).materialId()).isEqualTo(pdfId);
         assertThat(pdfEvidence.get(0).score()).isGreaterThan(0.0);
         assertThat(pdfEvidence.size()).isLessThanOrEqualTo(3);
@@ -311,6 +313,52 @@ class Block2PipelineIntegrationTest {
                         .header("X-Teacher-Id", "teacher-beta"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(40300));
+    }
+
+    // ==================== 用例 8：chunkId 规则一致性（前端角标反查） ====================
+
+    @Test
+    @DisplayName("分页 chunks 与检索结果的 chunkId 完全一致，引用角标可精确反查到切片原文")
+    void chunkIdsAreConsistentBetweenPagingAndRetrieval() throws Exception {
+        String projectId = createProject("chunkId 一致性");
+        String materialId = upload(projectId, "一致性校验.pdf", TestMaterialFactory.pdfThreePages());
+        awaitStatus(materialId, MaterialStatus.READY);
+
+        // ① 分页接口：chunkId -> 正文
+        MvcResult pageResult = mockMvc.perform(get("/api/materials/{materialId}/chunks", materialId)
+                        .header("X-Teacher-Id", TEACHER)
+                        .param("page", "0").param("size", "50"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        JsonNode items = objectMapper.readTree(pageResult.getResponse().getContentAsString()).path("data").path("items");
+        Map<String, String> contentByChunkId = new LinkedHashMap<>();
+        Map<String, String> locatorByChunkId = new LinkedHashMap<>();
+        for (JsonNode item : items) {
+            contentByChunkId.put(item.path("chunkId").asString(), item.path("content").asString());
+            locatorByChunkId.put(item.path("chunkId").asString(), item.path("sourceLocator").asString());
+        }
+        assertThat(contentByChunkId).as("分页接口应返回该资料全部切片").hasSize((int) chunkRepository.countByMaterialId(materialId));
+
+        // ② 检索接口：同一批切片的 chunkId 必须能在分页结果里逐个反查到，且正文/锚点完全一致
+        List<EvidenceChunkDTO> evidence = knowledgeRetrievalService.searchEvidence(
+                projectId, "在结点 p 后插入新结点 s 时指针的修改顺序", List.of(materialId), 10);
+        assertThat(evidence).isNotEmpty();
+        for (EvidenceChunkDTO chunk : evidence) {
+            assertThat(contentByChunkId).as("检索返回的 chunkId 必须来自同一张 kb_chunk，可被分页接口反查").containsKey(chunk.chunkId());
+            assertThat(chunk.content()).as("同一 chunkId 的正文必须一致").isEqualTo(contentByChunkId.get(chunk.chunkId()));
+            assertThat(chunk.sourceLocator()).as("同一 chunkId 的锚点必须一致").isEqualTo(locatorByChunkId.get(chunk.chunkId()));
+            assertThat(chunk.materialId()).isEqualTo(materialId);
+        }
+
+        // ③ verifyChunkIds 对这些 chunkId 必须全部返回 true（区块 4 引用核验的前提）
+        List<String> evidenceIds = evidence.stream().map(EvidenceChunkDTO::chunkId).toList();
+        Map<String, Boolean> verified = knowledgeRetrievalService.verifyChunkIds(projectId, evidenceIds);
+        assertThat(verified).hasSize(evidenceIds.size());
+        assertThat(verified.values()).as("本项目内的 chunkId 应全部核验通过").allMatch(Boolean::booleanValue);
+
+        // ④ 锚点格式与前端约定一致：PDF 为 P.{页码}
+        assertThat(locatorByChunkId.values()).allSatisfy(locator -> assertThat(locator).matches("P\\.\\d+"));
     }
 
     // ==================== 测试辅助 ====================
