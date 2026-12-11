@@ -106,7 +106,7 @@ public class DocxMaterialParser implements MaterialParser {
                     tableIndex++;
                     String text = extractTableText(table);
                     if (!text.isEmpty()) {
-                        segments.add(new ParsedSegment(text, "表格 " + tableIndex, currentSection));
+                        segments.add(new ParsedSegment(text, SourceLocator.table(tableIndex), currentSection));
                     }
                 }
             }
@@ -133,9 +133,7 @@ public class DocxMaterialParser implements MaterialParser {
         if (text.isEmpty()) {
             return false;
         }
-        String locator = (startParagraph == endParagraph)
-                ? "第 " + startParagraph + " 段"
-                : "第 " + startParagraph + "-" + endParagraph + " 段";
+        String locator = SourceLocator.paragraph(startParagraph, endParagraph);
         segments.add(new ParsedSegment(text, locator, sectionTitle));
         return true;
     }

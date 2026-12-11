@@ -68,8 +68,7 @@ public class MediaMaterialParser implements MaterialParser {
                     if (segment == null || segment.text() == null || segment.text().isBlank()) {
                         continue;
                     }
-                    String locator = TextNormalizer.formatTimestamp(segment.startSec())
-                            + "-" + TextNormalizer.formatTimestamp(segment.endSec());
+                    String locator = SourceLocator.timeRange(segment.startSec(), segment.endSec());
                     segments.add(new ParsedSegment(TextNormalizer.normalize(segment.text()), locator, null));
                 }
             }
@@ -116,7 +115,7 @@ public class MediaMaterialParser implements MaterialParser {
                     continue;
                 }
                 String label = frame.timestampLabel() == null ? "关键帧" : frame.timestampLabel();
-                segments.add(new ParsedSegment(text, "关键帧 " + label, "视频关键帧"));
+                segments.add(new ParsedSegment(text, SourceLocator.keyframe(label), "视频关键帧"));
             }
         } catch (Exception ex) {
             log.debug("关键帧理解已跳过（适配层不支持或该视频无可提取画面）: {}", ex.getMessage());

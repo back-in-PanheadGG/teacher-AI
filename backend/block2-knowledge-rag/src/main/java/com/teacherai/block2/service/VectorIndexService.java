@@ -2,6 +2,7 @@ package com.teacherai.block2.service;
 
 import com.teacherai.block2.config.KnowledgeProperties;
 import com.teacherai.block2.parser.MaterialParseException;
+import com.teacherai.block2.parser.SourceLocator;
 import com.teacherai.block2.parser.TextNormalizer;
 import com.teacherai.block2.repository.KbChunkRepository;
 import com.teacherai.block2.repository.entity.KbChunkEntity;
@@ -136,9 +137,9 @@ public class VectorIndexService {
                 entity.setContent(draft.content());
                 // source_locator 同为 VARCHAR(64) 且 NOT NULL，截断后仍为空时给兜底值
                 String locator = TextNormalizer.truncate(
-                        draft.sourceLocator() == null ? "未标注位置" : draft.sourceLocator(),
+                        draft.sourceLocator() == null ? SourceLocator.unknown() : draft.sourceLocator(),
                         MAX_SOURCE_LOCATOR_LENGTH);
-                entity.setSourceLocator(locator == null || locator.isBlank() ? "未标注位置" : locator);
+                entity.setSourceLocator(locator == null || locator.isBlank() ? SourceLocator.unknown() : locator);
                 entity.setTokenCount(draft.charCount());
                 entity.setEmbeddingJson(serializeVector(vector));
                 entity.setCreatedAt(now);

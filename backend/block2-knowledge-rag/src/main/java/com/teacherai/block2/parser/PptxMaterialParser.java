@@ -77,7 +77,7 @@ public class PptxMaterialParser implements MaterialParser {
                 if (!text.isEmpty()) {
                     segments.add(new ParsedSegment(
                             text,
-                            "第 " + page + " 页",
+                            SourceLocator.slide(page),
                             TextNormalizer.truncate(slideTitle.text(), MAX_SECTION_TITLE_LENGTH)));
                 }
             }
