@@ -30,7 +30,12 @@
   <properties>
     <java.version>21</java.version>
     <springdoc.version>3.2.1</springdoc.version>
+    <teacherai.buildDirectory>target</teacherai.buildDirectory>
   </properties>
+
+  <build>
+    <directory>${project.basedir}/${teacherai.buildDirectory}</directory>
+  </build>
 
   <dependencyManagement>
     <dependencies>

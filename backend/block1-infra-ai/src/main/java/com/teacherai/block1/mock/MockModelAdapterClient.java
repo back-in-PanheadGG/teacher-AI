@@ -3,6 +3,7 @@ package com.teacherai.block1.mock;
 import com.teacherai.block1.config.AiProperties;
 import com.teacherai.block1.service.ModelLogService;
 import com.teacherai.contract.chat.IntentSnapshotDTO;
+import com.teacherai.contract.knowledge.EvidenceChunkDTO;
 import com.teacherai.contract.lesson.BlockType;
 import com.teacherai.contract.lesson.CodePayloadDTO;
 import com.teacherai.contract.lesson.CodeVariantDTO;
@@ -19,6 +20,7 @@ import com.teacherai.contract.model.TranscriptResultDTO;
 import com.teacherai.contract.model.TranscriptSegmentDTO;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -83,7 +85,7 @@ public class MockModelAdapterClient implements ModelAdapterClient {
                     List.of()
             );
         } else if (targetType == LessonCandidateDTO.class) {
-            result = buildMockLessonCandidate();
+            result = buildMockLessonCandidate(req);
         } else if (targetType == LessonBlockDTO.class) {
             result = new LessonBlockDTO(
                     "blk_kp_01",
@@ -152,7 +154,22 @@ public class MockModelAdapterClient implements ModelAdapterClient {
         return frames;
     }
 
-    private LessonCandidateDTO buildMockLessonCandidate() {
+    private LessonCandidateDTO buildMockLessonCandidate(StructuredPrompt req) {
+        if (req == null || !"LESSON_GENERATE".equals(req.scene())) {
+            return buildMockLessonCandidate("数据结构：单链表原理与操作", "大二计算机专业本科生", 45, true, List.of());
+        }
+        JsonNode context = objectMapper.readTree(req.userPrompt());
+        IntentSnapshotDTO intent = objectMapper.treeToValue(context.get("intent"), IntentSnapshotDTO.class);
+        List<EvidenceChunkDTO> evidence = new ArrayList<>();
+        for (JsonNode chunk : context.get("evidence")) {
+            evidence.add(objectMapper.treeToValue(chunk, EvidenceChunkDTO.class));
+        }
+        return buildMockLessonCandidate(intent.topic(), intent.targetAudience(), intent.durationMinutes(),
+                intent.needCodeDemo(), evidence);
+    }
+
+    private LessonCandidateDTO buildMockLessonCandidate(String topic, String audience, int duration,
+                                                         boolean needCodeDemo, List<EvidenceChunkDTO> evidence) {
         String pythonCode = """
                 class Node:
                     def __init__(self, val, nxt=None):
@@ -176,59 +193,52 @@ public class MockModelAdapterClient implements ModelAdapterClient {
                 pythonCode.replace("total += curr.val", "total = curr.val"),
                 List.of(10),
                 "基准代码输出 60。改为覆盖后，只会保留最后一个结点的值 30。");
-        return new LessonCandidateDTO(
-                "数据结构：单链表原理与操作（45 分钟教案）",
-                List.of("掌握单链表结点的逻辑结构与存储特征", "理解插入和删除时的指针修改顺序", "能够通过断点调试观察链表遍历过程"),
-                "大二计算机专业本科生",
-                45,
-                List.of(
-                        new LessonBlockDTO(
-                                "blk_intro_01",
-                                BlockType.INTRO,
-                                "一、课堂导入：从数组扩容痛点引出链表",
-                                "顺序表在中间插入/删除需要大量搬移元素（时间复杂度 O(n)）。本节课通过单链表解决动态内存与高效插删问题。",
-                                null,
-                                List.of("chunk-demo-01")
-                        ),
-                        new LessonBlockDTO(
-                                "blk_kp_01",
-                                BlockType.KNOWLEDGE,
-                                "二、核心讲授：单链表结点定义与插删指针顺序",
-                                "每个结点由数据域 `val` 与后继指针域 `next` 构成。插入新结点 `s` 到 `p` 之后时，务必先执行 `s.next = p.next`，再执行 `p.next = s`。",
-                                null,
-                                List.of("chunk-demo-01", "chunk-demo-02")
-                        ),
-                        new LessonBlockDTO(
-                                "blk_code_01",
-                                BlockType.CODE,
-                                "三、课堂代码互动：单链表遍历求和",
-                                "在第 10 行暂停，单步观察累加器 `total` 如何保留之前的求和结果。",
-                                new CodePayloadDTO("python", pythonCode, List.of(10, 13),
-                                        List.of(replaceTotal), "python demo.py"),
-                                List.of("chunk-demo-03"), "03 / 断点实验", "TIP", null, List.of(accumulator)
-                        ),
-                        new LessonBlockDTO(
-                                "blk_predict_01",
-                                BlockType.EXERCISE,
-                                "预测遍历输出",
-                                "先根据基准代码和变体预测输出，再用断点验证。",
-                                null,
-                                List.of(), "04 / 预测自测", null,
-                                new ExercisePayloadDTO("把第 10 行改为普通赋值时，程序输出的总和是多少？",
-                                        List.of(new ExerciseOptionDTO("A", "60"), new ExerciseOptionDTO("B", "30")),
-                                        "B", "每次迭代都会覆盖 total，最后只剩下结点 30 的值。", "对照代码第 10 行。"),
-                                List.of()
-                        ),
-                        new LessonBlockDTO(
-                                "blk_summary_01",
-                                BlockType.SUMMARY,
-                                "四、课堂小结与思考题",
-                                "1. 思考：若颠倒插入两行指针赋值语句会发生什么？\n2. 课后练习：实现带头结点的单链表反转函数。",
-                                null,
-                                List.of("chunk-demo-02")
-                        )
-                )
-        );
+        boolean linkedListTopic = topic.contains("链表");
+        var objectives = new ArrayList<>(linkedListTopic
+                ? List.of("掌握单链表结点的逻辑结构与存储特征", "理解插入和删除时的指针修改顺序")
+                : List.of("归纳「" + topic + "」的核心概念", "尝试将所学应用于一个实例"));
+        List<LessonBlockDTO> blocks = new ArrayList<>();
+        blocks.add(new LessonBlockDTO("blk_intro_01", BlockType.INTRO,
+                linkedListTopic ? "一、课堂导入：从数组扩容痛点引出链表" : "一、课堂导入：" + topic,
+                linkedListTopic
+                        ? "顺序表在中间插入或删除需要搬移元素。本节课比较顺序表和单链表的存储方式。"
+                        : "从一个贴近" + audience + "的实例引出课题。这是一份 Mock 教学框架，具体讲解和案例需备课时补充。",
+                null, List.of()));
+        String knowledge = linkedListTopic
+                ? "每个结点由数据域 `val` 与后继指针域 `next` 构成。插入新结点 `s` 到 `p` 之后时，先执行 `s.next = p.next`，再执行 `p.next = s`。"
+                : "选取核心概念，依次介绍定义、适用条件和例子。";
+        if (!evidence.isEmpty()) {
+            StringBuilder reference = new StringBuilder(knowledge).append("\n\n### 检索到的课件片段\n");
+            for (EvidenceChunkDTO chunk : evidence) {
+                reference.append("\n> ").append(chunk.content().replace("\n", "\n> ")).append("\n");
+            }
+            knowledge = reference.toString();
+        }
+        blocks.add(new LessonBlockDTO("blk_kp_01", BlockType.KNOWLEDGE,
+                linkedListTopic ? "二、核心讲授：单链表结点定义与插删指针顺序" : "二、核心讲授：" + topic,
+                knowledge, null, evidence.stream().map(EvidenceChunkDTO::chunkId).distinct().toList()));
+        if (needCodeDemo) {
+            objectives.add("能够通过断点调试观察遍历中的累加过程");
+            blocks.add(new LessonBlockDTO("blk_code_01", BlockType.CODE,
+                    linkedListTopic ? "三、课堂代码互动：单链表遍历求和" : "三、Python 调试示例：单链表遍历求和",
+                    (linkedListTopic ? "" : "Mock 使用固定的单链表示例演示调试流程。")
+                            + "在第 10 行暂停，单步观察累加器 `total` 如何保留之前的求和结果。",
+                    new CodePayloadDTO("python", pythonCode, List.of(10, 13), List.of(replaceTotal), "python demo.py"),
+                    List.of(), "03 / 断点实验", "TIP", null, List.of(accumulator)));
+            blocks.add(new LessonBlockDTO("blk_predict_01", BlockType.EXERCISE, "预测遍历输出",
+                    "先根据基准代码和变体预测输出，再用断点验证。",
+                    null, List.of(), "04 / 预测自测", null,
+                    new ExercisePayloadDTO("把第 10 行改为普通赋值时，程序输出的总和是多少？",
+                            List.of(new ExerciseOptionDTO("A", "60"), new ExerciseOptionDTO("B", "30")),
+                            "B", "每次迭代都会覆盖 total，最后只剩下结点 30 的值。", "对照代码第 10 行。"),
+                    List.of()));
+        }
+        blocks.add(new LessonBlockDTO("blk_summary_01", BlockType.SUMMARY, "课堂小结与思考题",
+                linkedListTopic
+                        ? "若颠倒插入时两行指针赋值语句的顺序，会发生什么？"
+                        : "用自己的话复述「" + topic + "」的核心概念，并给出一个应用场景。",
+                null, List.of()));
+        return new LessonCandidateDTO(topic + "（" + duration + " 分钟教案）", objectives, audience, duration, blocks);
     }
 
     private float[] deterministicVector(String text, int dim) {

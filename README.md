@@ -86,6 +86,12 @@ cp backend/app-bootstrap/src/main/resources/application-local.yml.example \
 
 ## 三、快速启动与验收
 
+### 本地演示
+
+在 `frontend` 目录执行 `npm ci` 安装依赖，然后执行 `npm run demo`。启动器会构建并启动后端和工作台，默认使用前端端口 `15174`、后端端口 `18082`，并打印可打开的地址。再次执行会复用已验证的演示服务。可用 `TEACHER_AI_FRONTEND_PORT` 和 `TEACHER_AI_BACKEND_PORT` 指定起始端口。
+
+演示使用 H2 内存库和真实资料解析。向导主题、时长和实验开关会用于生成演示课时。内置调试示例使用模拟轨迹展示断点、变量和输出。
+
 ### 1. 后端编译、单测与启动
 
 ```bash

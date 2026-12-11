@@ -3,7 +3,7 @@
     <section class="dbg-card" :aria-label="block.title">
       <header class="dbg-heading">
         <div>
-          <span class="eyebrow">{{ payload.language || '代码' }}</span>
+          <span class="eyebrow">{{ payload.language || '代码' }}{{ simulated ? ' · 模拟调试' : '' }}</span>
           <h3>断点实验室</h3>
         </div>
         <button type="button" class="lab-btn lab-controls" @click="togglePresentation">
@@ -56,10 +56,10 @@
                 </dd>
               </div>
             </dl>
-            <p v-else>运行到断点后可查看变量。</p>
+            <p v-else>{{ simulated ? '局部变量来自内置示例的演示轨迹。' : '运行到断点后可查看变量。' }}</p>
           </section>
           <section v-if="debugStdout" aria-label="运行输出">
-            <h4>运行输出</h4>
+            <h4>{{ simulated ? '模拟输出' : '运行输出' }}</h4>
             <pre>{{ debugStdout }}</pre>
           </section>
         </div>
@@ -88,7 +88,7 @@ const variantIndex = ref(-1)
 const variant = computed(() => variants.value[variantIndex.value])
 const modifiedLines = computed(() => new Set(variant.value?.modifiedLines))
 const { presentationTarget, presenting, togglePresentation } = usePresentation()
-const { sessionId, debugStatus, breakpoints, currentLine, debugLocals, beforeLocals, debugStdout, debugLastMsg,
+const { sessionId, debugStatus, simulated, breakpoints, currentLine, debugLocals, beforeLocals, debugStdout, debugLastMsg,
   starting, streamError, busy, codeLines, startDebugSession, sendDebugCmd, toggleBreakpoint, stopAndCloseDebug } =
   useDebugSession(() => ({
     projectId: props.projectId,

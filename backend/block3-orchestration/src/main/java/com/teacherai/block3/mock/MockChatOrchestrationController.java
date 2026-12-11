@@ -32,11 +32,14 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -53,13 +56,14 @@ import java.util.regex.Pattern;
 @ConditionalOnProperty(name = "teacherai.mock.block3-chat", havingValue = "true", matchIfMissing = true)
 public class MockChatOrchestrationController {
 
-    private static final Pattern DURATION_PATTERN = Pattern.compile("(\\d{2,3})\\s*(?:分钟|min)");
+    private static final Pattern DURATION_PATTERN = Pattern.compile("(\\d{1,10})\\s*(?:分钟|min)");
 
     private final ProjectOwnershipChecker projectOwnershipChecker;
     private final ModelAdapterClient modelAdapterClient;
     private final KnowledgeRetrievalService knowledgeRetrievalService;
     private final LessonVersionService lessonVersionService;
     private final TaskEventPublisher taskEventPublisher;
+    private final ObjectMapper objectMapper;
 
     private final ConcurrentHashMap<String, SessionState> sessions = new ConcurrentHashMap<>();
     private final AtomicLong msgIdSeq = new AtomicLong(1);
@@ -68,12 +72,14 @@ public class MockChatOrchestrationController {
                                            ModelAdapterClient modelAdapterClient,
                                            KnowledgeRetrievalService knowledgeRetrievalService,
                                            LessonVersionService lessonVersionService,
-                                           TaskEventPublisher taskEventPublisher) {
+                                           TaskEventPublisher taskEventPublisher,
+                                           ObjectMapper objectMapper) {
         this.projectOwnershipChecker = projectOwnershipChecker;
         this.modelAdapterClient = modelAdapterClient;
         this.knowledgeRetrievalService = knowledgeRetrievalService;
         this.lessonVersionService = lessonVersionService;
         this.taskEventPublisher = taskEventPublisher;
+        this.objectMapper = objectMapper;
     }
 
     @PostMapping("/projects/{projectId}/sessions")
@@ -180,7 +186,10 @@ public class MockChatOrchestrationController {
             Thread.sleep(450);
             LessonCandidateDTO candidate = modelAdapterClient.generateStructured(
                     StructuredPrompt.of(state.projectId, "LESSON_GENERATE",
-                            "教学编排 Mock", "课题: " + snapshot.topic(), "LessonCandidateDTO"),
+                            "根据教学意图生成课时。证据引用仅使用提供的切片 ID，没有证据时留空。"
+                                    + "按 needCodeDemo 决定是否生成代码实验及附属练习。",
+                            objectMapper.writeValueAsString(Map.of("intent", snapshot, "evidence", chunks)),
+                            "LessonCandidateDTO"),
                     LessonCandidateDTO.class);
             taskEventPublisher.updateProgress(taskId, TaskStatus.RUNNING, 50,
                     "大模型已完成结构化候选课时草稿生成", null);
@@ -190,8 +199,14 @@ public class MockChatOrchestrationController {
             if (!validation.valid()) {
                 throw new IllegalStateException("候选课时校验失败: " + String.join("; ", validation.errors()));
             }
+            Set<String> retrievedIds = chunks.stream().map(EvidenceChunkDTO::chunkId).collect(Collectors.toSet());
+            boolean hasUnknownCitation = candidate.blocks().stream().anyMatch(block ->
+                    block.citedChunkIds() != null && !retrievedIds.containsAll(block.citedChunkIds()));
+            if (hasUnknownCitation) {
+                throw new IllegalStateException("候选课时包含本次检索未返回的引用");
+            }
             taskEventPublisher.updateProgress(taskId, TaskStatus.RUNNING, 75,
-                    "课时结构与引用校验通过，正在提交不可变快照并渲染 HTML 预览", null);
+                    "课时结构检查通过，正在提交课时快照并渲染 HTML 预览", null);
 
             Thread.sleep(350);
             VersionCommitResultDTO commit = lessonVersionService.commitAndRenderHtml(
@@ -209,10 +224,14 @@ public class MockChatOrchestrationController {
 
     private IntentSnapshotDTO mergeIntent(IntentSnapshotDTO old, String text, List<String> boundMaterialIds) {
         String topic = old.topic();
+        String explicitTopic = starterField(text, "课题");
+        if (explicitTopic != null) topic = explicitTopic;
         if (topic == null || topic.isBlank()) {
             topic = text.length() > 36 ? text.substring(0, 36) : text;
         }
         String audience = old.targetAudience();
+        String explicitAudience = starterField(text, "授课对象");
+        if (explicitAudience != null) audience = explicitAudience;
         if (audience == null || audience.isBlank()) {
             if (text.contains("大一") || text.contains("大二") || text.contains("大三")
                     || text.contains("本科") || text.contains("高中") || text.contains("专业")) {
@@ -220,24 +239,36 @@ public class MockChatOrchestrationController {
             }
         }
         Integer duration = old.durationMinutes();
-        Matcher m = DURATION_PATTERN.matcher(text);
+        String explicitDuration = starterField(text, "课时时长");
+        Matcher m = DURATION_PATTERN.matcher(explicitDuration == null ? text : explicitDuration);
         if (m.find()) {
-            duration = Integer.parseInt(m.group(1));
+            long minutes = Long.parseLong(m.group(1));
+            if (minutes <= Integer.MAX_VALUE) duration = (int) minutes;
         }
+        String experiment = starterField(text, "课堂实验");
+        boolean needCode = experiment == null
+                ? old.needCodeDemo() || text.toLowerCase().contains("python") || text.contains("代码")
+                : !experiment.startsWith("采用纯讲义模式");
         List<String> keyPoints = new ArrayList<>(old.keyPoints() == null ? List.of() : old.keyPoints());
         if (keyPoints.isEmpty() && (text.contains("重点") || text.contains("知识") || text.contains("遍历")
                 || text.contains("插入") || text.contains("删除") || text.contains("链表") || text.contains("定义"))) {
             keyPoints.add("核心概念与数据结构定义");
             keyPoints.add("核心操作与复杂度分析");
-            if (text.contains("代码") || text.contains("Python") || text.contains("演示")) {
+            if (needCode) {
                 keyPoints.add("课堂代码示例与断点演示");
             }
         }
         List<String> materials = (boundMaterialIds != null && !boundMaterialIds.isEmpty())
                 ? boundMaterialIds
                 : (old.boundMaterialIds() == null ? List.of() : old.boundMaterialIds());
-        boolean needCode = old.needCodeDemo() || text.toLowerCase().contains("python") || text.contains("代码");
         return new IntentSnapshotDTO(topic, audience, duration, keyPoints, materials, needCode, List.of());
+    }
+
+    private String starterField(String text, String label) {
+        String prefix = label + "：";
+        return text.lines().filter(line -> line.startsWith(prefix))
+                .map(line -> line.substring(prefix.length()).trim())
+                .filter(value -> !value.isBlank()).findFirst().orElse(null);
     }
 
     private List<String> computeMissingFields(IntentSnapshotDTO intent) {

@@ -11,11 +11,12 @@ export const debugCommands = [
 ]
 
 export function useDebugSession(getContext) {
-  const { connect, disconnect, error: streamError } = useEventStream()
+  const { connect, connected, disconnect, error: streamError } = useEventStream()
   const guard = useRevisionGuard()
   const sessionId = ref('')
   const debugStatus = ref('IDLE')
   const debugSourceCode = ref('')
+  const simulated = ref(false)
   const breakpoints = ref([])
   const currentLine = ref(null)
   const debugLocals = ref({})
@@ -26,6 +27,22 @@ export function useDebugSession(getContext) {
   const closing = ref(false)
   const pendingCommand = ref('')
   let receivedEvents = 0
+  let cancelStreamOpening
+
+  function waitForStream() {
+    return new Promise((resolve, reject) => {
+      function finish(result, value) {
+        stop()
+        cancelStreamOpening = undefined
+        result(value)
+      }
+      const stop = watch([connected, streamError], ([open, error]) => {
+        if (open) finish(resolve, true)
+        else if (error) finish(reject, error)
+      }, { flush: 'sync' })
+      cancelStreamOpening = () => finish(resolve, false)
+    })
+  }
 
   const busy = computed(() => starting.value || closing.value || Boolean(pendingCommand.value))
   const codeLines = computed(() => {
@@ -68,12 +85,15 @@ export function useDebugSession(getContext) {
       }
       sessionId.value = session.sessionId
       debugSourceCode.value = session.sourceCode || ''
+      simulated.value = Boolean(session.capabilities?.includes('MOCK_RUNTIME'))
       debugStatus.value = session.status || 'READY'
       debugLocals.value = {}
       beforeLocals.value = {}
       debugStdout.value = ''
-      debugLastMsg.value = '沙箱已就绪，可以运行或单步执行。'
+      debugLastMsg.value = simulated.value ? '模拟调试已就绪。' : '沙箱已就绪，可以运行或单步执行。'
+      const streamOpening = waitForStream()
       connect(buildSandboxEventsUrl(session.sessionId), { debug_event: receiveDebugEvent })
+      if (!await streamOpening || !guard.isCurrent(revision)) return
       await sendDebugCmd('SET_BREAKPOINT', true)
       if (autoRun && guard.isCurrent(revision)) await sendDebugCmd('RUN')
     } catch (error) {
@@ -127,6 +147,7 @@ export function useDebugSession(getContext) {
   async function stopAndCloseDebug() {
     const id = sessionId.value
     const revision = guard.current()
+    cancelStreamOpening?.()
     disconnect()
     sessionId.value = ''
     currentLine.value = null
@@ -155,6 +176,7 @@ export function useDebugSession(getContext) {
     starting.value = false
     closing.value = false
     debugSourceCode.value = ''
+    simulated.value = false
     debugStatus.value = 'IDLE'
     debugLocals.value = {}
     beforeLocals.value = {}
@@ -175,7 +197,7 @@ export function useDebugSession(getContext) {
   })
 
   return {
-    sessionId, debugStatus, breakpoints, currentLine, debugLocals, beforeLocals, debugStdout, debugLastMsg,
+    sessionId, debugStatus, simulated, breakpoints, currentLine, debugLocals, beforeLocals, debugStdout, debugLastMsg,
     starting, closing, pendingCommand, streamError, busy, codeLines,
     startDebugSession, sendDebugCmd, toggleBreakpoint, stopAndCloseDebug,
   }

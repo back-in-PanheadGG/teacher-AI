@@ -59,7 +59,7 @@ function fallbackGate(title, outcomes, sections) {
         codeSections.length ? '代码与断点通过基础检查' : '当前课程没有代码实验',
         codeSections.length ? undefined : '如课程需要调试演示，生成包含代码的版本。'),
     citedCount
-      ? item('CITATION_COVERAGE', 'PASS', citedCount + ' 个章节包含证据引用')
+      ? item('CITATION_COVERAGE', 'WARN', citedCount + ' 个章节记录了引用，暂无校验结果')
       : item('CITATION_COVERAGE', 'WARN', '当前课程尚无资料引用', '上传并绑定参考课件后补充证据。'),
   ]
 }
