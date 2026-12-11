@@ -1,4 +1,25 @@
 import http from './http'
+import { DEFAULT_TEACHER_ID, USAGE_TAG_OPTIONS } from '../constants/workspace'
+
+export function getTeacherId() {
+  try {
+    return localStorage.getItem('teacherId') || DEFAULT_TEACHER_ID
+  } catch {
+    return DEFAULT_TEACHER_ID
+  }
+}
+
+export function buildProjectEventsUrl(projectId) {
+  return `/api/projects/${encodeURIComponent(projectId)}/events?teacherId=${encodeURIComponent(getTeacherId())}`
+}
+
+export function buildLessonPreviewUrl(versionId, cacheBust) {
+  return `/api/versions/${encodeURIComponent(versionId)}/preview?t=${cacheBust}`
+}
+
+export function buildSandboxEventsUrl(sessionId) {
+  return `/api/code-sessions/${encodeURIComponent(sessionId)}/events?teacherId=${encodeURIComponent(getTeacherId())}`
+}
 
 // Block 1: 项目、异步任务、语音转写与系统信息
 export const projectApi = {
@@ -33,7 +54,7 @@ export const materialApi = {
   upload: (projectId, file, usageTag) => {
     const form = new FormData()
     form.append('file', file)
-    form.append('usageTag', usageTag || '参考课件')
+    form.append('usageTag', usageTag || USAGE_TAG_OPTIONS[1])
     return http.post(`/projects/${projectId}/materials`, form, {
       headers: { 'Content-Type': 'multipart/form-data' },
     })

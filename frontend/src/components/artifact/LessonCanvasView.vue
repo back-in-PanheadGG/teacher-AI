@@ -1,0 +1,291 @@
+<template>
+  <section class="lesson-stage">
+    <div class="toolbar">
+      <el-select :model-value="selectedVersionId" aria-label="课时版本" placeholder="选择课时版本"
+        size="small" class="version-select" :disabled="loadingVersions || patching" @change="emit('select-version', $event)">
+        <el-option v-for="v in versions" :key="v.versionId"
+          :label="`v${v.versionNo} · ${v.commitNote || ''}`" :value="v.versionId" />
+      </el-select>
+      <el-button size="small" :loading="loadingVersions" :disabled="patching" @click="emit('refresh-versions')">刷新</el-button>
+      <el-segmented v-model="subView" :options="viewOptions" size="small" aria-label="教案画布子视图" />
+      <el-dropdown trigger="click" @command="handleExport">
+        <el-button size="small" :loading="exporting" :disabled="!selectedVersionId" type="primary" plain>
+          导出课件 ▾
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item v-for="format in EXPORT_FORMATS" :key="format" :command="format">
+              {{ format }}
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+    </div>
+
+    <div v-if="!selectedVersionId" v-loading="loadingVersions" class="lesson-empty">
+      <el-empty description="暂无课时版本，请在左侧对话中生成课时。" />
+    </div>
+
+    <div v-else class="lesson-content">
+      <InteractiveLessonView v-if="snapshot" :key="selectedVersionId" :snapshot="snapshot"
+        :project-id="projectId" :subject="subject" :materials="materials"
+        :active="subView === 'interactive' && active" @revise="openPatch" />
+      <div v-else-if="subView === 'interactive'" v-loading="loadingSnapshot" class="lesson-empty">
+        <el-empty v-if="!loadingSnapshot" description="课时快照加载失败，请刷新重试。" />
+      </div>
+
+      <div v-if="subView === 'preview'" class="preview">
+        <a class="preview-link" :href="previewUrl" target="_blank" rel="noopener noreferrer">新窗口打开预览 ↗</a>
+        <div class="document-frame" :aria-busy="iframeLoading">
+          <iframe :key="previewUrl" :src="previewUrl" title="课时 HTML 预览" sandbox="allow-scripts"
+            @load="iframeLoading = false" @error="iframeLoading = false" />
+          <div v-if="iframeLoading" class="preview-loading" role="status">正在加载课时预览…</div>
+        </div>
+      </div>
+
+      <div v-show="subView === 'patch'" v-loading="loadingSnapshot" class="patch-layout">
+        <section class="block-outline" aria-label="稳定块大纲">
+          <h3>稳定块大纲</h3>
+          <p v-if="!snapshot?.blocks?.length" class="muted">当前版本暂无可修订的块。</p>
+          <div v-for="b in snapshot?.blocks || []" :key="b.blockId" class="block-item">
+            <button type="button" class="block-card" :aria-pressed="patchForm.blockId === b.blockId"
+              :disabled="patching" @click="selectBlock(b)">
+              <span class="block-meta">
+                <span class="type-badge" :class="{ 'type-code': b.blockType === 'CODE' }">{{ b.blockType }}</span>
+                <span class="mono-sm muted">{{ b.blockId }}</span>
+              </span>
+              <strong>{{ b.title }}</strong>
+              <span class="cite-badge">引用 {{ b.citedChunkIds?.length || 0 }} 条证据</span>
+            </button>
+            <button v-if="b.blockType === 'CODE'" type="button" class="jump-button"
+              :disabled="!b.codePayload?.sourceCode" @click="emit('jump-to-sandbox', b.blockId)">去沙箱调试 →</button>
+          </div>
+        </section>
+
+        <section class="patch-editor">
+          <div class="editor-heading">
+            <h3>块级局部修订</h3>
+            <span class="lock-badge">40901 乐观锁保护</span>
+          </div>
+          <div class="patch-meta mono-sm">
+            <span>blockId {{ patchForm.blockId || '—' }}</span>
+            <span>baseVersionId {{ selectedVersionId }}</span>
+          </div>
+          <el-form label-position="top" size="small" :disabled="patching" @submit.prevent>
+            <el-form-item label="修订模式">
+              <el-radio-group v-model="patchForm.mode">
+                <el-radio-button value="AI_PATCH">AI 局部改写</el-radio-button>
+                <el-radio-button value="MANUAL">手动改写</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item :label="patchForm.mode === 'AI_PATCH' ? '给 Agent 的修改意见' : '新正文（Markdown）'">
+              <el-input v-model="patchForm.instructionOrContent" type="textarea" :rows="8" />
+            </el-form-item>
+            <el-button type="primary" :loading="patching"
+              :disabled="!patchForm.blockId || loadingSnapshot || loadingVersions" @click="submitPatch">
+              提交修订（生成 v{{ nextVersionNo }} 快照）
+            </el-button>
+          </el-form>
+        </section>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { buildLessonPreviewUrl, lessonApi } from '../../api/endpoints'
+import { EXPORT_FORMATS } from '../../constants/workspace'
+import InteractiveLessonView from './InteractiveLessonView.vue'
+
+const props = defineProps({
+  projectId: { type: String, required: true },
+  subject: { type: String, default: '' },
+  materials: { type: Array, default: () => [] },
+  versions: { type: Array, required: true },
+  selectedVersionId: { type: String, required: true },
+  currentVersionNo: { type: [Number, String], default: null },
+  snapshot: { type: Object, default: null },
+  loadingVersions: Boolean,
+  loadingSnapshot: Boolean,
+  active: Boolean,
+})
+const emit = defineEmits(['select-version', 'refresh-versions', 'version-patched', 'jump-to-sandbox'])
+const viewOptions = [
+  { label: '交互课程页', value: 'interactive' },
+  { label: '块级改写', value: 'patch' },
+  { label: '原始 HTML 预览', value: 'preview' },
+]
+const subView = ref('interactive')
+const cacheBust = ref(Date.now())
+const iframeLoading = ref(false)
+const exporting = ref(false)
+const patching = ref(false)
+const patchForm = reactive({ blockId: '', mode: 'AI_PATCH', instructionOrContent: '' })
+const previewUrl = computed(() => props.selectedVersionId
+  ? buildLessonPreviewUrl(props.selectedVersionId, cacheBust.value)
+  : '')
+const nextVersionNo = computed(() => Number(props.currentVersionNo ?? 0) + 1)
+
+watch([() => props.selectedVersionId, () => props.snapshot], () => {
+  cacheBust.value = Math.max(Date.now(), cacheBust.value + 1)
+}, { immediate: true })
+watch([previewUrl, subView], ([url, view]) => { iframeLoading.value = Boolean(url) && view === 'preview' })
+
+watch(() => props.selectedVersionId, () => {
+  patchForm.blockId = ''
+  patchForm.instructionOrContent = ''
+})
+watch(() => props.snapshot, (snapshot) => {
+  const blocks = snapshot?.blocks || []
+  if (!blocks.some((block) => block.blockId === patchForm.blockId)) selectBlock(blocks[0])
+}, { immediate: true })
+watch(() => patchForm.mode, (mode) => {
+  if (mode === 'MANUAL' && !patchForm.instructionOrContent.trim()) {
+    const block = props.snapshot?.blocks?.find((item) => item.blockId === patchForm.blockId)
+    patchForm.instructionOrContent = block?.markdownContent || ''
+  }
+})
+
+function selectBlock(block) {
+  patchForm.blockId = block?.blockId || ''
+  if (patchForm.mode === 'MANUAL') patchForm.instructionOrContent = block?.markdownContent || ''
+}
+
+function openPatch(blockId) {
+  if (patching.value) return
+  if (blockId) selectBlock(props.snapshot?.blocks?.find((block) => block.blockId === blockId))
+  subView.value = 'patch'
+}
+
+async function submitPatch() {
+  const baseVersionId = props.selectedVersionId
+  if (!baseVersionId || !patchForm.blockId || patching.value || props.loadingSnapshot || props.loadingVersions) return
+  const instructionOrContent = patchForm.instructionOrContent.trim()
+  if (!instructionOrContent) {
+    ElMessage.warning('请输入修改内容或修改意见')
+    return
+  }
+  patching.value = true
+  try {
+    const commit = await lessonApi.patch(baseVersionId, {
+      baseVersionId,
+      blockId: patchForm.blockId,
+      mode: patchForm.mode,
+      instructionOrContent,
+    })
+    ElMessage.success(`修订成功，已生成 v${commit.versionNo}`)
+    patchForm.instructionOrContent = ''
+    subView.value = 'interactive'
+    emit('version-patched', commit.versionId)
+  } catch (error) {
+    console.warn('提交块级修订失败', error)
+  } finally {
+    patching.value = false
+  }
+}
+
+async function handleExport(format) {
+  if (!props.selectedVersionId || exporting.value) return
+  exporting.value = true
+  try {
+    const res = await lessonApi.exportLesson(props.selectedVersionId, format)
+    if (res.downloadUrl) {
+      const link = document.createElement('a')
+      link.href = res.downloadUrl
+      link.download = ''
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+    }
+    ElMessage.success(`${format} 导出成功`)
+  } catch (error) {
+    console.warn('导出课时失败', error)
+  } finally {
+    exporting.value = false
+  }
+}
+</script>
+
+<style scoped>
+.lesson-stage, .lesson-content, .preview {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.lesson-stage { container-type: inline-size; padding: 14px 16px 16px; gap: 14px; }
+.toolbar, .block-meta, .editor-heading, .patch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.version-select { width: clamp(148px, 32%, 196px); }
+.preview { gap: 8px; }
+.preview-link, .jump-button { color: var(--accent); font: 600 12px var(--font-sans); }
+.preview-link { align-self: flex-end; }
+.document-frame {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--agent-radius);
+  background: var(--bg-canvas);
+  box-shadow: var(--agent-shadow-sm);
+  overflow: hidden;
+}
+.document-frame iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--bg-surface); }
+.preview-loading, .lesson-empty { display: grid; place-items: center; color: var(--text-secondary); }
+.preview-loading { position: absolute; inset: 8px; background: var(--bg-elevated); font: 15px var(--font-serif); }
+.lesson-empty { flex: 1; border: 1px dashed var(--border-strong); border-radius: var(--agent-radius); }
+.patch-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+.block-outline, .patch-editor {
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--agent-radius);
+}
+.block-outline { background: var(--bg-canvas); }
+.patch-editor { background: var(--bg-elevated); }
+h3 { margin: 0 0 12px; font: 600 16px var(--font-serif); }
+.editor-heading { margin-bottom: 12px; }
+.editor-heading h3 { margin: 0; }
+.block-item { margin-bottom: 8px; }
+.block-card {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  padding: 9px;
+  text-align: left;
+  border: 1px solid var(--border-subtle);
+  border-radius: calc(var(--agent-radius) / 2);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.block-card[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.block-card:focus-visible, .jump-button:focus-visible { outline: 2px solid var(--accent); }
+.jump-button { padding: 5px 9px; border: 0; background: transparent; cursor: pointer; }
+.jump-button:disabled { color: var(--text-muted); cursor: default; }
+.type-badge, .lock-badge, .cite-badge { padding: 2px 6px; border-radius: 999px; font-size: 11px; }
+.type-badge, .cite-badge { color: var(--status-success); background: var(--status-success-soft); }
+.type-code, .lock-badge { color: var(--accent-warm); background: var(--accent-warm-soft); }
+.cite-badge { justify-self: start; }
+.mono-sm { font: 11px var(--font-mono); }
+.muted { color: var(--text-secondary); }
+.patch-meta { padding: 8px; margin-bottom: 12px; background: var(--bg-subtle); overflow-wrap: anywhere; }
+@container (width < 580px) {
+  .patch-layout { grid-template-columns: minmax(0, 1fr); align-content: start; overflow: auto; }
+  .block-outline, .patch-editor { overflow: visible; }
+}
+</style>

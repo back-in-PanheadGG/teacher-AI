@@ -1,149 +1,161 @@
 <template>
   <aside class="agent-sidebar">
-    <!-- Brand Header -->
-    <div class="sidebar-header">
-      <div class="brand-wrap">
-        <div class="brand-badge">AI</div>
-        <div class="brand-text">
+    <header class="sidebar-header">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true" fill="none">
+          <rect width="40" height="40" rx="11" fill="currentColor" opacity=".12" />
+          <path d="M20 17c-3-3-7-3.5-11-2.5v12c4-1 8-.5 11 2.5 3-3 7-3.5 11-2.5v-8M20 17v12" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M28 7c.6 3.4 1.6 4.4 5 5-3.4.6-4.4 1.6-5 5-.6-3.4-1.6-4.4-5-5 3.4-.6 4.4-1.6 5-5Z" fill="currentColor" />
+        </svg>
+        <div>
           <div class="brand-title">Teacher-AI</div>
-          <div class="brand-sub">备课智能体工作台</div>
+          <div class="brand-subtitle">互动备课工作台</div>
         </div>
       </div>
-      <el-tooltip :content="sseConnected ? 'SSE 实时事件通道在线' : 'SSE 连接已断开'" placement="right">
-        <span class="status-pill" :class="{ online: sseConnected }">
-          <span class="live-dot" :class="{ offline: !sseConnected }" />
-          {{ sseConnected ? 'LIVE' : 'OFF' }}
-        </span>
-      </el-tooltip>
-    </div>
-
-    <!-- Project Switcher -->
-    <div class="sidebar-section">
-      <div class="section-head">
-        <span class="section-label">当前备课项目</span>
-        <el-button link type="primary" size="small" @click="$emit('open-create-project')">
-          <el-icon><Plus /></el-icon> 新建
-        </el-button>
-      </div>
-      <el-select
-        :model-value="currentProjectId"
-        placeholder="选择备课项目"
-        style="width: 100%"
-        @change="(val) => $emit('switch-project', val)"
+      <span
+        class="tone-label connection"
+        role="status"
+        :data-tone="sseConnected ? 'success' : 'neutral'"
+        :aria-label="sseConnected ? 'SSE 实时连接在线' : 'SSE 实时连接离线'"
       >
-        <el-option
-          v-for="p in projects"
-          :key="p.projectId"
-          :label="p.name"
-          :value="p.projectId"
+        <span v-if="sseConnected" class="live-dot" aria-hidden="true" />
+        <el-icon v-else aria-hidden="true"><Connection /></el-icon>
+        {{ sseConnected ? '在线' : '离线' }}
+      </span>
+      <el-button v-if="mobileOpen" :icon="Close" text aria-label="关闭项目侧栏" @click="$emit('close-mobile-sidebar')" />
+    </header>
+
+    <div class="sidebar-content">
+      <section class="project-card">
+        <div class="section-head">
+          <h2>备课项目</h2>
+          <el-button link type="primary" size="small" :icon="Plus" @click="$emit('open-create-project')">新建</el-button>
+        </div>
+        <el-select
+          :model-value="currentProjectId"
+          aria-label="当前备课项目"
+          placeholder="选择备课项目"
+          @change="$emit('switch-project', $event)"
         >
-          <div class="project-opt">
-            <span class="project-opt-name">{{ p.name }}</span>
-            <span class="project-opt-sub">{{ p.subject }}</span>
+          <el-option v-for="project in projects" :key="project.projectId" :label="project.name" :value="project.projectId">
+            <div class="project-option">
+              <span>{{ project.name }}</span><small>{{ project.subject }}</small>
+            </div>
+          </el-option>
+        </el-select>
+        <button type="button" class="lab-btn sidebar-starter" :disabled="!currentProjectId"
+          @click="$emit('open-course-starter')">新课向导</button>
+      </section>
+
+      <section class="sidebar-section">
+        <div class="section-head">
+          <h2>知识库上下文</h2>
+          <div class="section-actions">
+            <el-upload :show-file-list="false" :http-request="handleQuickUpload" :accept="MATERIAL_ACCEPT" :disabled="uploading">
+              <el-button link type="primary" size="small" :icon="Upload" :loading="uploading">上传</el-button>
+            </el-upload>
+            <el-button link size="small" @click="$emit('open-knowledge-pane')">管理</el-button>
           </div>
-        </el-option>
-      </el-select>
+        </div>
+        <p class="knowledge-stats"><strong>{{ materials.length }}</strong> 份资料<span> · </span><strong>{{ boundMaterialIds.length }}</strong> 份已绑定</p>
+
+        <div v-if="activeParseTask" class="parse-card">
+          <div class="parse-head" :data-tone="parseState.tone">
+            <el-icon aria-hidden="true"><component :is="parseState.icon" /></el-icon>
+            <strong>{{ parseState.label }}</strong>
+            <span class="mono">{{ activeParseTask.progress ?? 0 }}%</span>
+          </div>
+          <el-progress
+            :percentage="activeParseTask.progress ?? 0"
+            :stroke-width="4"
+            :show-text="false"
+            :status="parseState.progressStatus"
+          />
+          <div class="parse-message">{{ activeParseTask.message }}</div>
+        </div>
+
+        <p v-if="!materials.length" class="empty-note">上传课件后可将资料绑定到当前对话。</p>
+        <ul v-else class="material-list">
+          <li v-for="material in materials" :key="material.materialId">
+            <button
+              type="button"
+              class="material-row"
+              :aria-pressed="isBound(material.materialId)"
+              @click="toggleBind(material.materialId)"
+            >
+              <el-icon class="material-icon" aria-hidden="true">
+                <Check v-if="isBound(material.materialId)" /><Document v-else />
+              </el-icon>
+              <span class="material-content">
+                <span class="material-name" :title="material.fileName">{{ material.fileName }}</span>
+                <span class="material-meta">
+                  <span>{{ material.usageTag }}</span>
+                  <span class="material-status" :data-status="material.status">{{ material.status }}</span>
+                  <span v-if="material.chunkCount > 0">{{ material.chunkCount }} 片</span>
+                </span>
+              </span>
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <section class="sidebar-section task-section">
+        <div class="section-head">
+          <h2>Agent 任务流</h2>
+          <span class="tone-label">{{ taskEvents.length }}</span>
+        </div>
+        <p v-if="!taskEvents.length" class="empty-note">等待异步任务事件…</p>
+        <ul v-else id="agent-task-events" class="event-list">
+          <li v-for="(event, index) in visibleEvents" :key="event.taskId + '-' + index" class="event-row">
+            <span class="event-type mono">{{ event.taskType }}</span>
+            <span class="event-message" :title="event.message">{{ event.message }}</span>
+            <span class="event-progress mono">{{ event.progress ?? 0 }}%</span>
+          </li>
+        </ul>
+        <button
+          v-if="taskEvents.length > 4"
+          class="expand-events"
+          type="button"
+          :aria-expanded="showAllEvents"
+          aria-controls="agent-task-events"
+          @click="showAllEvents = !showAllEvents"
+        >
+          {{ showAllEvents ? '收起' : '展开全部 (' + taskEvents.length + ')' }}
+        </button>
+      </section>
     </div>
 
-    <!-- Knowledge Context (Bound Materials) -->
-    <div class="sidebar-section flex-section">
-      <div class="section-head">
-        <span class="section-label">
-          知识库上下文
-          <span class="count-badge">{{ materials.length }}</span>
-        </span>
-        <div class="section-actions">
-          <el-upload
-            :show-file-list="false"
-            :http-request="handleQuickUpload"
-            accept=".pdf,.pptx,.docx,.txt,.md,.mp3,.wav,.mp4"
-          >
-            <el-button link type="primary" size="small" :loading="uploading">
-              <el-icon><Upload /></el-icon> 上传
-            </el-button>
-          </el-upload>
-          <el-button link size="small" @click="$emit('open-knowledge-pane')">管理</el-button>
-        </div>
+    <footer class="sidebar-footer">
+      <div class="footer-row">
+        <span class="tone-label model-label" :data-tone="aiMock ? 'warm' : 'accent'" :title="modelLabel">{{ modelLabel }}</span>
+        <a :href="SWAGGER_URL" target="_blank" rel="noopener noreferrer">API 文档 ↗</a>
       </div>
-
-      <div v-if="activeParseTask" class="mini-progress-card">
-        <div class="mini-progress-text">{{ activeParseTask.message }}</div>
-        <el-progress
-          :percentage="activeParseTask.progress || 0"
-          :stroke-width="4"
-          :show-text="false"
-          :status="activeParseTask.status === 'SUCCEEDED' ? 'success' : activeParseTask.status === 'FAILED' ? 'exception' : undefined"
+      <div class="footer-row">
+        <div class="teacher-context">
+          <span>教师上下文</span>
+          <span class="mono">{{ systemInfo?.currentTeacherId || getTeacherId() }}</span>
+        </div>
+        <el-button
+          class="theme-button"
+          :icon="resolvedTheme === 'dark' ? Sunny : Moon"
+          :aria-label="themeAction"
+          :title="themeAction + (isPinned ? '（当前为手动设置）' : '（当前跟随系统）')"
+          @click="toggleTheme"
         />
       </div>
-
-      <div class="material-list">
-        <div v-if="materials.length === 0" class="empty-hint">
-          暂无参考课件，点击上方“上传”注入上下文
-        </div>
-        <div
-          v-for="m in materials"
-          :key="m.materialId"
-          class="material-item"
-          :class="{ bound: isBound(m.materialId) }"
-          @click="toggleBind(m.materialId)"
-        >
-          <el-checkbox
-            :model-value="isBound(m.materialId)"
-            size="small"
-            @click.stop
-            @change="() => toggleBind(m.materialId)"
-          />
-          <div class="material-meta">
-            <div class="material-name" :title="m.fileName">{{ m.fileName }}</div>
-            <div class="material-sub">
-              <span>{{ m.usageTag }}</span>
-              <span>·</span>
-              <span :class="['status-text', m.status?.toLowerCase()]">{{ m.status }}</span>
-              <span v-if="m.chunkCount > 0">· {{ m.chunkCount }}片</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Live Agent Event Feed -->
-    <div class="sidebar-section">
-      <div class="section-head">
-        <span class="section-label">Agent 任务流</span>
-        <span class="count-badge">{{ taskEvents.length }}</span>
-      </div>
-      <div class="event-feed">
-        <div v-if="taskEvents.length === 0" class="empty-hint">等待异步任务事件...</div>
-        <div v-for="(evt, i) in taskEvents.slice(0, 4)" :key="`${evt.taskId}-${i}`" class="event-row">
-          <span class="event-type">{{ evt.taskType }}</span>
-          <span class="event-msg" :title="evt.message">{{ evt.message }}</span>
-          <span class="event-pct mono">{{ evt.progress }}%</span>
-        </div>
-      </div>
-    </div>
-
-    <!-- Footer Status & Links -->
-    <div class="sidebar-footer">
-      <div class="footer-row">
-        <span class="footer-chip" :class="{ mock: systemInfo?.mockFlags?.appAiMock }">
-          {{ systemInfo?.mockFlags?.appAiMock ? 'Mock 离线模式' : (systemInfo?.chatModel || 'Live AI') }}
-        </span>
-        <a href="http://localhost:8080/swagger-ui.html" target="_blank" class="swagger-link">
-          API 文档 ↗
-        </a>
-      </div>
-      <div class="footer-teacher mono">
-        教师上下文: {{ systemInfo?.currentTeacherId || 'teacher-demo-01' }}
-      </div>
-    </div>
+    </footer>
   </aside>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Plus, Upload } from '@element-plus/icons-vue'
-import { materialApi } from '../api/endpoints'
+import {
+  Check, CircleCheck, Close, Connection, Document, Loading, Moon, Plus, Sunny, Upload, Warning,
+} from '@element-plus/icons-vue'
+import { getTeacherId, materialApi } from '../api/endpoints'
+import { useTheme } from '../composables/useTheme'
+import { MATERIAL_ACCEPT, SWAGGER_URL } from '../constants/workspace'
 
 const props = defineProps({
   projects: { type: Array, default: () => [] },
@@ -154,39 +166,62 @@ const props = defineProps({
   systemInfo: { type: Object, default: null },
   activeParseTask: { type: Object, default: null },
   taskEvents: { type: Array, default: () => [] },
+  mobileOpen: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
   'switch-project',
   'open-create-project',
+  'open-course-starter',
   'update:boundMaterialIds',
   'material-uploaded',
   'open-knowledge-pane',
+  'close-mobile-sidebar',
 ])
 
+const { resolvedTheme, isPinned, toggleTheme } = useTheme()
+const themeAction = computed(() => resolvedTheme.value === 'dark' ? '切换到浅色主题' : '切换到深色主题')
+const aiMock = computed(() => props.systemInfo?.mockFlags?.appAiMock)
+const modelLabel = computed(() => aiMock.value ? 'Mock 离线模式' : props.systemInfo?.chatModel || 'Live AI')
 const uploading = ref(false)
+const showAllEvents = ref(false)
+const visibleEvents = computed(() => showAllEvents.value ? props.taskEvents : props.taskEvents.slice(0, 4))
+const parseState = computed(() => {
+  switch (props.activeParseTask?.status) {
+    case 'SUCCEEDED': return { label: '解析完成', tone: 'success', progressStatus: 'success', icon: CircleCheck }
+    case 'FAILED': return { label: '解析失败', tone: 'danger', progressStatus: 'exception', icon: Warning }
+    case 'RUNNING': return { label: '解析进行中', tone: 'accent', icon: Loading }
+    default: return { label: '等待解析', tone: 'accent', icon: Loading }
+  }
+})
+
+watch(() => props.currentProjectId, () => { showAllEvents.value = false })
 
 function isBound(id) {
   return props.boundMaterialIds.includes(id)
 }
 
 function toggleBind(id) {
-  const next = isBound(id)
-    ? props.boundMaterialIds.filter((x) => x !== id)
-    : [...props.boundMaterialIds, id]
+  const next = isBound(id) ? props.boundMaterialIds.filter((item) => item !== id) : [...props.boundMaterialIds, id]
   emit('update:boundMaterialIds', next)
 }
 
-async function handleQuickUpload({ file }) {
-  if (!props.currentProjectId) {
+async function handleQuickUpload({ file, onError }) {
+  const projectId = props.currentProjectId
+  if (!projectId) {
     ElMessage.warning('请先选择备课项目')
+    onError(new Error('请先选择备课项目'))
     return
   }
+
   uploading.value = true
   try {
-    const res = await materialApi.upload(props.currentProjectId, file, '参考课件')
-    ElMessage.success(`资料已入队解析 (${res.taskId})`)
-    emit('material-uploaded', res)
+    const result = await materialApi.upload(projectId, file)
+    ElMessage.success('资料已入队解析 (' + result.taskId + ')')
+    if (props.currentProjectId === projectId) emit('material-uploaded', result)
+  } catch (error) {
+    onError(error)
+    console.warn('上传资料失败', error)
   } finally {
     uploading.value = false
   }
@@ -195,294 +230,91 @@ async function handleQuickUpload({ file }) {
 
 <style scoped>
 .agent-sidebar {
-  width: 272px;
-  flex-shrink: 0;
+  width: 100%;
   height: 100%;
-  background: var(--agent-surface);
-  border-right: 1px solid var(--agent-border);
   display: flex;
   flex-direction: column;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
   overflow: hidden;
 }
 
 .sidebar-header {
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--agent-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 7px;
+  padding: 18px 15px 15px;
 }
 
-.brand-wrap {
+.brand { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.brand-mark { width: 36px; height: 36px; flex-shrink: 0; color: var(--accent); }
+.brand-title { font: 700 18px/1.15 var(--font-serif); white-space: nowrap; }
+.brand-subtitle { margin-top: 3px; color: var(--text-secondary); font-size: 11px; }
+.connection { flex-shrink: 0; }
+.sidebar-header :deep(.el-button) { margin: 0; padding: 6px; }
+
+.sidebar-content { flex: 1; min-height: 0; overflow: auto; padding: 4px 14px 16px; }
+.project-card { padding: 11px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 12px; }
+.project-card :deep(.el-select) { width: 100%; }
+.sidebar-starter { width: 100%; margin-top: 8px; }
+.project-option { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.project-option > span { overflow: hidden; text-overflow: ellipsis; }
+.project-option small { color: var(--text-secondary); }
+
+.sidebar-section { padding-top: 19px; }
+.section-head, .section-actions, .footer-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.section-head { margin-bottom: 8px; }
+.section-head h2 { margin: 0; color: var(--text-primary); font-weight: 650; font-size: 13px; }
+.section-actions :deep(.el-button) { margin: 0; }
+.knowledge-stats { margin: 0 0 9px; color: var(--text-secondary); font-size: 11px; }
+.knowledge-stats strong { color: var(--text-primary); }
+
+.parse-card { margin-bottom: 9px; padding: 9px; border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--bg-elevated); }
+.parse-head { display: flex; align-items: center; gap: 5px; margin-bottom: 6px; font-size: 11px; color: var(--accent); }
+.parse-head[data-tone="success"] { color: var(--status-success); }
+.parse-head[data-tone="danger"] { color: var(--status-danger); }
+.parse-head .mono { margin-left: auto; }
+.parse-message { margin-top: 5px; font-size: 11px; color: var(--text-secondary); overflow-wrap: anywhere; }
+
+.empty-note { margin: 0; padding: 9px; border: 1px dashed var(--border-strong); border-radius: 8px; font-size: 11px; line-height: 1.55; color: var(--text-secondary); }
+.material-list, .event-list { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+
+.material-row {
   display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.brand-badge {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #4f46e5, #7c3aed);
-  color: #fff;
-  font-weight: 700;
-  font-size: 13px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  letter-spacing: 0.5px;
-}
-
-.brand-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--agent-text);
-  line-height: 1.2;
-}
-
-.brand-sub {
-  font-size: 11px;
-  color: var(--agent-text-muted);
-}
-
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 10px;
-  font-weight: 600;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: #fef2f2;
-  color: #dc2626;
-}
-
-.status-pill.online {
-  background: #ecfdf5;
-  color: #059669;
-}
-
-.sidebar-section {
-  padding: 14px 14px 10px;
-  border-bottom: 1px solid var(--agent-border);
-}
-
-.flex-section {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.section-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--agent-text-secondary);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.section-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.count-badge {
-  font-size: 11px;
-  background: var(--agent-surface-subtle);
-  color: var(--agent-text-secondary);
-  padding: 1px 6px;
-  border-radius: 999px;
-}
-
-.project-opt {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
   gap: 8px;
-}
-
-.project-opt-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.project-opt-sub {
-  font-size: 11px;
-  color: var(--agent-text-muted);
-}
-
-.mini-progress-card {
-  background: var(--agent-primary-soft);
-  border-radius: 8px;
-  padding: 8px 10px;
-  margin-bottom: 8px;
-}
-
-.mini-progress-text {
-  font-size: 11px;
-  color: var(--agent-primary);
-  margin-bottom: 5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.material-list {
-  flex: 1;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.material-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  width: 100%;
+  padding: 7px 8px;
   border: 1px solid transparent;
-  background: var(--agent-bg);
+  border-inline-start: 2px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 150ms, border-color 150ms;
 }
 
-.material-item:hover {
-  border-color: var(--agent-border-strong);
-}
+.material-row:hover { background: var(--bg-subtle); }
+.material-row[aria-pressed="true"] { border-color: var(--border-strong); border-inline-start-color: var(--accent); background: var(--accent-soft); }
+.material-icon { flex-shrink: 0; color: var(--accent); }
+.material-content { min-width: 0; }
+.material-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.material-meta { display: flex; flex-wrap: wrap; gap: 2px 6px; margin-top: 3px; color: var(--text-secondary); font-size: 10px; }
+.material-status[data-status="READY"] { color: var(--status-success); }
+.material-status[data-status="FAILED"] { color: var(--status-danger); }
 
-.material-item.bound {
-  background: var(--agent-primary-soft);
-  border-color: #c7d2fe;
-}
+.task-section { margin-top: 16px; padding-top: 13px; border-top: 1px solid var(--border-subtle); }
+.event-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 4px 0; font-size: 11px; }
+.event-type { padding: 2px 4px; border-radius: 4px; background: var(--bg-subtle); font-size: 10px; }
+.event-message { overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.event-progress { color: var(--accent); }
+.expand-events { margin-top: 7px; padding: 4px 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 11px; }
 
-.material-meta {
-  min-width: 0;
-  flex: 1;
-}
-
-.material-name {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--agent-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.material-sub {
-  font-size: 11px;
-  color: var(--agent-text-muted);
-  display: flex;
-  gap: 4px;
-  margin-top: 2px;
-}
-
-.status-text.ready {
-  color: var(--agent-success);
-}
-.status-text.parsing {
-  color: var(--agent-warning);
-}
-.status-text.failed {
-  color: var(--agent-danger);
-}
-
-.event-feed {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 118px;
-  overflow-y: auto;
-}
-
-.event-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: var(--agent-bg);
-}
-
-.event-type {
-  font-weight: 600;
-  color: var(--agent-primary);
-  flex-shrink: 0;
-}
-
-.event-msg {
-  flex: 1;
-  min-width: 0;
-  color: var(--agent-text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.event-pct {
-  font-size: 10px;
-  color: var(--agent-text-muted);
-  flex-shrink: 0;
-}
-
-.empty-hint {
-  font-size: 12px;
-  color: var(--agent-text-muted);
-  text-align: center;
-  padding: 12px 6px;
-}
-
-.sidebar-footer {
-  padding: 10px 14px;
-  background: var(--agent-bg);
-}
-
-.footer-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 4px;
-}
-
-.footer-chip {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: #ecfdf5;
-  color: #059669;
-}
-
-.footer-chip.mock {
-  background: #fffbeb;
-  color: #d97706;
-}
-
-.swagger-link {
-  font-size: 12px;
-  color: var(--agent-primary);
-  text-decoration: none;
-  font-weight: 500;
-}
-
-.swagger-link:hover {
-  text-decoration: underline;
-}
-
-.footer-teacher {
-  font-size: 11px;
-  color: var(--agent-text-muted);
-}
+.sidebar-footer { padding: 11px 15px 13px; border-top: 1px solid var(--border-subtle); }
+.footer-row + .footer-row { margin-top: 9px; }
+.footer-row a { flex-shrink: 0; color: var(--accent); font-size: 11px; text-underline-offset: 3px; }
+.model-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.teacher-context { display: grid; min-width: 0; gap: 2px; color: var(--text-secondary); font-size: 10px; overflow-wrap: anywhere; }
+.theme-button { width: 32px; height: 32px; padding: 0; }
 </style>

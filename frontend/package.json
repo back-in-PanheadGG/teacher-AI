@@ -8,6 +8,8 @@
   },
   "scripts": {
     "dev": "vite",
+    "demo": "node demo.mjs",
+    "test": "node --test",
     "build": "vite build",
     "preview": "vite preview"
   },

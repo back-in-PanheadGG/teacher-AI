@@ -25,14 +25,13 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.IntPredicate;
 
 /**
  * 区块 5 Mock 步进调试控制器：遵循统一调试协议（REST 指令 + SSE 事件流），
@@ -44,7 +43,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class MockCodeSandboxController {
 
     private static final int MAX_SESSIONS = 10;
-    private static final List<String> CAPABILITIES = List.of("BREAKPOINT", "STEP_OVER", "INSPECT_LOCALS", "TIMEOUT_GUARD");
+    private static final List<String> CAPABILITIES = List.of("BREAKPOINT", "STEP_OVER", "INSPECT_LOCALS", "TIMEOUT_GUARD", "MOCK_RUNTIME");
     private static final List<String> BLACKLIST = List.of("import os", "subprocess", "socket", "__import__", "eval(");
 
     private final LessonCodeQueryService lessonCodeQueryService;
@@ -99,6 +98,12 @@ public class MockCodeSandboxController {
             emitter.complete();
         });
         emitter.onError(ex -> session.emitters.remove(emitter));
+        try {
+            emitter.send(SseEmitter.event().name("connected").data(sessionId));
+        } catch (IOException | IllegalStateException ex) {
+            session.emitters.remove(emitter);
+            emitter.completeWithError(ex);
+        }
         return emitter;
     }
 
@@ -118,49 +123,11 @@ public class MockCodeSandboxController {
                 }
             }
             case RUN -> {
-                session.stepIndex = 0;
-                session.status = "RUNNING";
-                int targetLine = session.breakpoints.isEmpty() ? 1 : session.breakpoints.first();
-                session.currentLine = Math.min(targetLine, session.totalLines);
-                session.status = "PAUSED";
-                session.pushEvent(new DebugEventDTO(
-                        sessionId, DebugEventType.PAUSED, session.currentLine,
-                        session.mockLocalsForLine(session.currentLine),
-                        "[Mock Runtime] 已在第 " + session.currentLine + " 行命中暂停\n",
-                        "暂停于第 " + session.currentLine + " 行"
-                ));
+                session.frameIndex = -1;
+                session.advance(line -> session.breakpoints.isEmpty() || session.breakpoints.contains(line));
             }
-            case STEP -> {
-                if (session.currentLine >= session.totalLines) {
-                    finishSession(session);
-                } else {
-                    session.currentLine++;
-                    session.stepIndex++;
-                    session.status = "PAUSED";
-                    session.pushEvent(new DebugEventDTO(
-                            sessionId, DebugEventType.PAUSED, session.currentLine,
-                            session.mockLocalsForLine(session.currentLine),
-                            "[step] line " + session.currentLine + ": total=" + (session.stepIndex * 10) + "\n",
-                            "单步步进至第 " + session.currentLine + " 行"
-                    ));
-                }
-            }
-            case CONTINUE -> {
-                Integer nextBp = session.breakpoints.higher(session.currentLine);
-                if (nextBp != null && nextBp <= session.totalLines) {
-                    session.currentLine = nextBp;
-                    session.stepIndex++;
-                    session.status = "PAUSED";
-                    session.pushEvent(new DebugEventDTO(
-                            sessionId, DebugEventType.PAUSED, session.currentLine,
-                            session.mockLocalsForLine(session.currentLine),
-                            "[continue] 命中下一断点第 " + session.currentLine + " 行\n",
-                            "命中断点第 " + session.currentLine + " 行"
-                    ));
-                } else {
-                    finishSession(session);
-                }
-            }
+            case STEP -> session.advance(line -> true);
+            case CONTINUE -> session.advance(session.breakpoints::contains);
             case STOP -> {
                 session.status = "STOPPED";
                 session.pushEvent(new DebugEventDTO(
@@ -188,16 +155,6 @@ public class MockCodeSandboxController {
         return ApiResponse.ok(new CloseCodeSessionDTO(true, true));
     }
 
-    private void finishSession(MockDebugSession session) {
-        session.status = "COMPLETED";
-        session.pushEvent(new DebugEventDTO(
-                session.sessionId, DebugEventType.COMPLETED, null,
-                Map.of("total", "100", "status", "done"),
-                "final total = 100\n",
-                "程序执行完成"
-        ));
-    }
-
     private MockDebugSession requireSession(String sessionId) {
         MockDebugSession s = sessions.get(sessionId);
         if (s == null) {
@@ -212,12 +169,11 @@ public class MockCodeSandboxController {
         final String codeBlockId;
         final String language;
         final String sourceCode;
-        final int totalLines;
+        final MockDebugTrace trace;
         final TreeSet<Integer> breakpoints = new TreeSet<>();
         final CopyOnWriteArrayList<SseEmitter> emitters = new CopyOnWriteArrayList<>();
         volatile String status = "READY";
-        volatile int currentLine = 0;
-        volatile int stepIndex = 0;
+        int frameIndex = -1;
 
         MockDebugSession(String sessionId, String versionId, String codeBlockId, String language, String sourceCode) {
             this.sessionId = sessionId;
@@ -225,21 +181,31 @@ public class MockCodeSandboxController {
             this.codeBlockId = codeBlockId;
             this.language = language;
             this.sourceCode = sourceCode;
-            this.totalLines = Math.max(1, sourceCode.split("\\R").length);
+            this.trace = MockDebugTrace.forSource(language, sourceCode);
         }
 
         CodeSessionDTO toDto() {
             return new CodeSessionDTO(sessionId, versionId, codeBlockId, language, sourceCode, CAPABILITIES, status);
         }
 
-        Map<String, String> mockLocalsForLine(int line) {
-            Map<String, String> locals = new LinkedHashMap<>();
-            locals.put("nums", "[10, 20, 30, 40]");
-            locals.put("i", String.valueOf(Math.max(0, stepIndex)));
-            locals.put("val", String.valueOf(Math.min(40, (stepIndex + 1) * 10)));
-            locals.put("total", String.valueOf((stepIndex + 1) * 10));
-            locals.put("line", String.valueOf(line));
-            return locals;
+        void advance(IntPredicate shouldPause) {
+            StringBuilder output = new StringBuilder();
+            while (++frameIndex < trace.frames().size()) {
+                var frame = trace.frames().get(frameIndex);
+                output.append(frame.outputBefore());
+                if (shouldPause.test(frame.line())) {
+                    status = "PAUSED";
+                    pushEvent(new DebugEventDTO(sessionId, DebugEventType.PAUSED, frame.line(),
+                            frame.locals(), output.toString(), "模拟暂停于第 " + frame.line() + " 行"));
+                    return;
+                }
+            }
+            if ("COMPLETED".equals(status)) return;
+            status = "COMPLETED";
+            output.append(trace.finalOutput());
+            String message = trace.finalOutput().isEmpty() ? "模拟步进结束，当前代码无预设执行结果" : "模拟演示完成";
+            pushEvent(new DebugEventDTO(sessionId, DebugEventType.COMPLETED, null, trace.finalLocals(),
+                    output.toString(), message));
         }
 
         void pushEvent(DebugEventDTO event) {
