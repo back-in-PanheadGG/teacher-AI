@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { readdir } from 'node:fs/promises'
 import { createServer as createSocket } from 'node:net'
+import { isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { createServer as createViteServer } from 'vite'
@@ -74,12 +75,26 @@ async function selectPort(label, preferred, identify, excludedPort) {
   throw new Error(`无法为${label}找到可用端口，起始端口为 ${preferred}`)
 }
 
+const windows = process.platform === 'win32'
+const mavenCommand = windows ? 'cmd.exe' : 'mvn'
+const mavenArgs = args => windows ? ['/d', '/c', 'mvn.cmd', ...args] : args
+
+function javaExecutable() {
+  let javaHome = process.env.JAVA_HOME
+  if (!javaHome) {
+    const version = spawnSync(mavenCommand, mavenArgs(['-v']), { encoding: 'utf8', windowsHide: true })
+    javaHome = version.stdout?.match(/^Java version: [^\r\n]*, runtime: ([^\r\n]+)/m)?.[1].trim()
+  }
+  if (!javaHome || !isAbsolute(javaHome)) {
+    throw new Error('请将 JAVA_HOME 指向 JDK 的绝对路径')
+  }
+  return join(javaHome, 'bin', windows ? 'java.exe' : 'java')
+}
+
 function buildDemo() {
   const args = ['-B', '-pl', 'app-bootstrap', '-am', '-DskipTests',
     '-Dteacherai.buildDirectory=target/demo', 'package']
-  // Maven ships a batch entry point on Windows. Each argument here is fixed.
-  const windows = process.platform === 'win32'
-  return spawn(windows ? 'cmd.exe' : 'mvn', windows ? ['/d', '/c', 'mvn.cmd', ...args] : args, {
+  return spawn(mavenCommand, mavenArgs(args), {
     cwd: backendDirectory,
     stdio: 'inherit',
     windowsHide: true,
@@ -108,6 +123,7 @@ async function main() {
   process.once('SIGTERM', stop)
   try {
     if (!backend.info) {
+      const java = javaExecutable()
       const build = buildDemo()
       child = build
       const [code] = await once(build, 'exit')
@@ -117,7 +133,7 @@ async function main() {
       const artifacts = new URL('../backend/app-bootstrap/target/demo/', import.meta.url)
       const jars = (await readdir(artifacts)).filter(name => /^app-bootstrap-.+\.jar$/.test(name))
       if (jars.length !== 1) throw new Error('演示构建目录应包含一个 app-bootstrap JAR')
-      child = spawn('java', ['-jar', fileURLToPath(new URL(jars[0], artifacts)),
+      child = spawn(java, ['-jar', fileURLToPath(new URL(jars[0], artifacts)),
         `--server.port=${backend.port}`, `--server.address=${host}`,
         `--teacherai.mock.block2-rag=${process.env.TEACHERAI_MOCK_BLOCK2_RAG === 'true'}`,
         '--app.infra.storage-root=./app-bootstrap/target/demo/storage'], {

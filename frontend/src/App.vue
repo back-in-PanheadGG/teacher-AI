@@ -73,14 +73,14 @@
           @open-course-starter="openCourseStarter"
         />
 
-        <button
+        <div
           v-if="!narrowScreen && canvasVisible"
-          type="button"
           class="split-resizer"
           :class="{ dragging: resizing }"
-          role="separator"
+          role="slider"
+          tabindex="0"
           aria-label="调整画布宽度"
-          aria-orientation="vertical"
+          aria-orientation="horizontal"
           aria-controls="workspace-canvas"
           :aria-valuemin="Math.min(MIN_CANVAS_WIDTH, maxCanvasWidth)"
           :aria-valuemax="maxCanvasWidth"
@@ -268,9 +268,17 @@ function stopResize(event) {
 }
 
 function handleResizeKey(event) {
-  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  const widths = {
+    ArrowLeft: renderedCanvasWidth.value - 16,
+    ArrowDown: renderedCanvasWidth.value - 16,
+    ArrowRight: renderedCanvasWidth.value + 16,
+    ArrowUp: renderedCanvasWidth.value + 16,
+    Home: Math.min(MIN_CANVAS_WIDTH, maxCanvasWidth.value),
+    End: maxCanvasWidth.value,
+  }
+  if (!Object.hasOwn(widths, event.key)) return
   event.preventDefault()
-  setCanvasWidth(renderedCanvasWidth.value + (event.key === 'ArrowLeft' ? 16 : -16))
+  setCanvasWidth(widths[event.key])
 }
 
 function openArtifactMode(mode) {
