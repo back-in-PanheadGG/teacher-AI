@@ -65,9 +65,7 @@ public class TextMaterialParser implements MaterialParser {
             if (block.isEmpty()) {
                 continue;
             }
-            String locator = (end - start == 1)
-                    ? "第 " + (start + 1) + " 行"
-                    : "第 " + (start + 1) + "-" + end + " 行";
+            String locator = SourceLocator.lines(start + 1, end);
             segments.add(new ParsedSegment(block, locator, null));
         }
         if (segments.isEmpty()) {

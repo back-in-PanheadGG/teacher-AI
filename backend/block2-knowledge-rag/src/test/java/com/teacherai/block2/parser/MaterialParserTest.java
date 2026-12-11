@@ -32,16 +32,16 @@ class MaterialParserTest {
     }
 
     @Test
-    @DisplayName("PDF 解析：逐页抽取，证据锚点精确到“第 X 页”")
+    @DisplayName("PDF 解析：逐页抽取，证据锚点统一为 P.{页码}")
     void parsesPdfPageByPage() throws Exception {
         Path file = writeFile("course.pdf", TestMaterialFactory.pdfThreePages());
 
         ParsedDocument document = new PdfMaterialParser().parse(file, "pdf");
 
         assertThat(document.segments()).hasSize(3);
-        assertThat(document.segments().get(0).sourceLocator()).isEqualTo("第 1 页");
-        assertThat(document.segments().get(1).sourceLocator()).isEqualTo("第 2 页");
-        assertThat(document.segments().get(2).sourceLocator()).isEqualTo("第 3 页");
+        assertThat(document.segments().get(0).sourceLocator()).isEqualTo("P.1");
+        assertThat(document.segments().get(1).sourceLocator()).isEqualTo("P.2");
+        assertThat(document.segments().get(2).sourceLocator()).isEqualTo("P.3");
         assertThat(document.totalChars()).isGreaterThan(30);
         if (TestMaterialFactory.cjkFontAvailable()) {
             assertThat(document.segments().get(1).text()).contains("插入");
@@ -58,7 +58,7 @@ class MaterialParserTest {
         ParsedDocument document = new PptxMaterialParser().parse(file, "pptx");
 
         assertThat(document.segments()).hasSize(2);
-        assertThat(document.segments().get(0).sourceLocator()).isEqualTo("第 1 页");
+        assertThat(document.segments().get(0).sourceLocator()).isEqualTo("Slide 1");
         assertThat(document.segments().get(0).text()).contains("单链表基础");
         assertThat(document.segments().get(1).text()).contains("插入与删除");
         assertThat(document.segments().get(1).text())
@@ -78,11 +78,11 @@ class MaterialParserTest {
         assertThat(document.segments()).isNotEmpty();
         assertThat(document.segments()).allSatisfy(segment ->
                 assertThat(segment.sourceLocator()).isNotBlank());
-        assertThat(document.segments().stream().anyMatch(s -> s.sourceLocator().startsWith("表格")))
+        assertThat(document.segments().stream().anyMatch(s -> s.sourceLocator().startsWith("Tbl.")))
                 .as("DOCX 表格应被解析为独立证据段落")
                 .isTrue();
         assertThat(document.segments().stream()
-                .filter(s -> s.sourceLocator().startsWith("第"))
+                .filter(s -> s.sourceLocator().startsWith("¶"))
                 .allMatch(s -> s.sectionTitle() != null && s.sectionTitle().contains("第 1 章")))
                 .as("标题样式之后的正文应继承所属章节标题")
                 .isTrue();
@@ -96,7 +96,7 @@ class MaterialParserTest {
         ParsedDocument document = new TextMaterialParser().parse(file, "txt");
 
         assertThat(document.segments()).hasSizeGreaterThan(1);
-        assertThat(document.segments().get(0).sourceLocator()).isEqualTo("第 1-60 行");
+        assertThat(document.segments().get(0).sourceLocator()).isEqualTo("L.1-60");
         assertThat(document.segments().get(0).text()).contains("实验指导");
     }
 
@@ -122,7 +122,7 @@ class MaterialParserTest {
         assertThat(document.segments()).isNotEmpty();
         assertThat(document.segments().get(0).sourceLocator()).isEqualTo("00:00-00:06");
         assertThat(document.segments().get(0).text()).contains("单链表");
-        assertThat(document.segments().stream().anyMatch(s -> s.sourceLocator().startsWith("关键帧")))
+        assertThat(document.segments().stream().anyMatch(s -> "视频关键帧".equals(s.sectionTitle())))
                 .as("视频的关键帧描述也要作为独立证据")
                 .isTrue();
         assertThat(stub.keyframeCalls()).as("视频必须调用一次关键帧理解").isEqualTo(1);
@@ -144,7 +144,7 @@ class MaterialParserTest {
                 .isZero();
         assertThat(document.segments())
                 .as("音频不得混入“视频关键帧”切片")
-                .noneMatch(s -> s.sourceLocator().startsWith("关键帧"))
+                .noneMatch(s -> s.sourceLocator().startsWith("关键帧 "))
                 .noneMatch(s -> "视频关键帧".equals(s.sectionTitle()));
     }
 
@@ -190,6 +190,50 @@ class MaterialParserTest {
         assertThat(registry.require("mp4")).isInstanceOf(MediaMaterialParser.class);
         assertThatThrownBy(() -> registry.require("exe"))
                 .hasMessageContaining("不支持的文件格式");
+    }
+
+    @Test
+    @DisplayName("锚点格式统一且简洁：P.{页} / Slide {页} / ¶{段} / Tbl.{表} / L.{行} / 时间戳")
+    void locatorFormatIsConciseAndDistinguishable() throws Exception {
+        // PDF：P.12
+        ParsedDocument pdf = new PdfMaterialParser()
+                .parse(writeFile("c.pdf", TestMaterialFactory.pdfThreePages()), "pdf");
+        assertThat(pdf.segments()).allSatisfy(seg -> assertThat(seg.sourceLocator()).matches("P\\.\\d+"));
+
+        // PPTX：Slide 5（与 PDF 的 P. 前缀区分开，前端能一眼看出是幻灯片还是页）
+        ParsedDocument pptx = new PptxMaterialParser()
+                .parse(writeFile("c.pptx", TestMaterialFactory.pptxTwoSlides()), "pptx");
+        assertThat(pptx.segments()).allSatisfy(seg -> assertThat(seg.sourceLocator()).matches("Slide \\d+"));
+
+        // DOCX：¶{段} 与 Tbl.{表}
+        ParsedDocument docx = new DocxMaterialParser()
+                .parse(writeFile("g.docx", TestMaterialFactory.docxWithHeadingAndTable()), "docx");
+        assertThat(docx.segments()).allSatisfy(seg -> assertThat(seg.sourceLocator())
+                .matches("¶\\d+(-\\d+)?|Tbl\\.\\d+"));
+
+        // TXT：L.{行}
+        ParsedDocument txt = new TextMaterialParser()
+                .parse(writeFile("l.txt", TestMaterialFactory.plainTextTwoHundredLines()), "txt");
+        assertThat(txt.segments()).allSatisfy(seg -> assertThat(seg.sourceLocator()).matches("L\\.\\d+(-\\d+)?"));
+
+        // 音视频：mm:ss 或 mm:ss-mm:ss
+        ParsedDocument mp4 = new MediaMaterialParser(new StubModelAdapterClient())
+                .parse(writeFile("v.mp4", new byte[]{0x00, 0x01}), "mp4");
+        assertThat(mp4.segments()).allSatisfy(seg -> assertThat(seg.sourceLocator())
+                .matches("\\d{2}:\\d{2}(-\\d{2}:\\d{2})?"));
+
+        // 所有锚点都必须能塞进 VARCHAR(64)，且不含中文长描述
+        for (ParsedDocument document : List.of(pdf, pptx, docx, txt, mp4)) {
+            for (ParsedSegment segment : document.segments()) {
+                assertThat(segment.sourceLocator().length())
+                        .as("kb_chunk.source_locator 是 VARCHAR(64)")
+                        .isLessThanOrEqualTo(64);
+                assertThat(segment.sourceLocator())
+                        .as("锚点应是简洁的机器可读格式，不含“第 X 页”这类长描述")
+                        .doesNotContain("第 ")
+                        .doesNotContain("关键帧 ");
+            }
+        }
     }
 
     /**

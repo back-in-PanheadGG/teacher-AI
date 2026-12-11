@@ -50,7 +50,7 @@ public class PdfMaterialParser implements MaterialParser {
             int pageCount = document.getNumberOfPages();
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
-            // PDFBox 页码从 1 开始，与教师看到的“第 X 页”完全一致
+            // PDFBox 页码从 1 开始；锚点统一格式化为 "P.{页码}"，由 SourceLocator 集中管理
             for (int page = 1; page <= pageCount; page++) {
                 stripper.setStartPage(page);
                 stripper.setEndPage(page);
@@ -64,7 +64,7 @@ public class PdfMaterialParser implements MaterialParser {
                 }
                 String text = TextNormalizer.normalize(raw);
                 if (!text.isEmpty()) {
-                    segments.add(new ParsedSegment(text, "第 " + page + " 页", null));
+                    segments.add(new ParsedSegment(text, SourceLocator.page(page), null));
                 }
             }
         } catch (MaterialParseException ex) {
