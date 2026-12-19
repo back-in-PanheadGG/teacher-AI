@@ -1,0 +1,30 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:block3test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+
+teacherai:
+  mock:
+    block3-chat: false
+  block3:
+    history-turn-threshold: 10
+    recent-turn-count: 4
+    max-repair-attempts: 2
+    evidence-top-k: 6
+    core-pool-size: 2
+    max-pool-size: 4
+    queue-capacity: 100
+
+logging:
+  level:
+    root: WARN
+    com.teacherai.block3: INFO

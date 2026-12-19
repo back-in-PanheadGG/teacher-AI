@@ -1,0 +1,45 @@
+LessonCandidateDTO 的 JSON 结构：
+{
+  "title": "string，非空课时标题",
+  "learningObjectives": ["string，至少 2 条"],
+  "targetAudience": "string，来自 intent.targetAudience",
+  "durationMinutes": "integer，来自 intent.durationMinutes",
+  "blocks": [
+    {
+      "blockId": "string，非空且唯一，如 blk_intro_01 / blk_kp_01 / blk_code_01 / blk_ex_01 / blk_summary_01",
+      "blockType": "INTRO | KNOWLEDGE | CODE | EXERCISE | SUMMARY",
+      "title": "string，块标题",
+      "markdownContent": "string，CODE 块可为空，其余块必须非空",
+      "citedChunkIds": ["string，只能使用本次 evidence 中真实存在的 chunkId；无证据时必须为 []"],
+      "sectionLabel": "string | null，可选，如 03 / 断点实验",
+      "calloutType": "string | null，可选，如 TIP / NOTE",
+      "codePayload": {
+        "language": "string，如 python",
+        "sourceCode": "string，完整源码",
+        "suggestedBreakpoints": ["integer，1 起始且不超过源码行数的行号"],
+        "variants": [
+          {
+            "variantId": "string",
+            "label": "string",
+            "changedSummary": "string",
+            "sourceCode": "string",
+            "modifiedLines": ["integer，1 起始且不超过变体源码行数的行号"],
+            "expectedDiffNote": "string"
+          }
+        ],
+        "runCommandHint": "string | null"
+      },
+      "exercisePayload": {
+        "question": "string，非空题干",
+        "options": [{"key": "string，唯一", "text": "string，非空"}],
+        "correctKey": "string，必须是 options 中某个 key",
+        "explanation": "string，非空解析",
+        "triggerHint": "string | null"
+      },
+      "terms": [
+        {"term": "string", "formalDef": "string", "plainAnalogy": "string"}
+      ]
+    }
+  ]
+}
+说明：只有 CODE 块需要 codePayload，只有 EXERCISE 块需要 exercisePayload；其他块的这两个字段以及 sectionLabel、calloutType、terms 可省略或为 null。不要省略 blockId、blockType、title、markdownContent、citedChunkIds。

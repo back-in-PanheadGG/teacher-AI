@@ -1,0 +1,13 @@
+IntentSnapshotDTO 的 JSON 字段如下（所有字段都返回，未知的字符串写 null，未知的列表写 []）：
+{
+  "topic": "string | null，课题名称",
+  "targetAudience": "string | null，授课对象/学段/专业",
+  "durationMinutes": "integer | null，正整数分钟",
+  "keyPoints": ["string，核心知识点，去重"],
+  "boundMaterialIds": ["string，只能来自用户消息的 boundMaterialIds"],
+  "needCodeDemo": "boolean，是否需要可调试代码示例",
+  "missingFields": ["string，可选：topic/targetAudience/durationMinutes/keyPoints"],
+  "priorKnowledge": "string | null，学生已有基础",
+  "painPoint": "string | null，课堂易错点/学习痛点",
+  "expectedOutcome": "string | null，预期学习成果"
+}
