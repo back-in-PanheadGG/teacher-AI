@@ -1,5 +1,5 @@
 export const DEFAULT_TEACHER_ID = 'teacher-demo-01'
-export const SWAGGER_URL = 'http://localhost:8080/swagger-ui.html'
+export const SWAGGER_URL = '/swagger-ui.html'
 export const MAX_TASK_EVENTS = 20
 export const MATERIAL_ACCEPT = '.pdf,.pptx,.docx,.txt,.md,.mp3,.wav,.mp4'
 export const AUDIO_ACCEPT = '.mp3,.wav,.webm,.m4a,.ogg'
