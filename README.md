@@ -47,7 +47,7 @@ teacher-AI/
 | **Node.js & npm** | **24.12+**（支持 24.x / 25.x） | 前端 / 全链路联调 | `node -v && npm -v` |
 | **Git** | 2.40+ | 全员 | `git --version` |
 | **MySQL**（可选） | **8.0+** | M2/M3 持久化联调（默认开发期已内置 H2 内存库） | `mysql --version` |
-| **Python 3**（可选） | **3.10+** | 区块 5（真实 `bdb` 沙箱执行内核） | `python --version` |
+| **Python 3**（可选） | **3.10+** | 区块 5（受限 CPython 子进程调试） | `python --version` |
 | **Docker**（可选） | 24+ | 区块 2（可选 Qdrant/Chroma）、区块 5（加分项容器隔离） | `docker --version` |
 
 ### 2.2 核心框架版本与编码注意事项（重要）
@@ -92,6 +92,20 @@ cp backend/app-bootstrap/src/main/resources/application-local.yml.example \
 
 演示使用 H2 内存库和真实资料解析。向导主题、时长和实验开关会用于生成演示课时。内置调试示例使用模拟轨迹展示断点、变量和输出。
 
+### 本地验证正式版本服务和 Python 调试
+
+在 `backend` 目录运行 `mvn -B package`，然后在 PowerShell 中启动打包后的服务。
+
+```powershell
+java -jar (Get-Item app-bootstrap/target/*.jar).FullName --server.address=127.0.0.1 --teacherai.mock.block2-rag=false --teacherai.mock.block3-chat=false --teacherai.mock.block4-lesson=false --teacherai.mock.block4-code=false --teacherai.mock.block5-runtime=false
+```
+
+在 `frontend` 目录运行 `npm run dev`。上述配置保留区块 1 模拟模型和语音，意图可能固定为单链表课程。
+
+- 正式模式按项目从 v1 开始追加版本。H2 自动加载 `docs/sql/04_lesson.sql`，默认内存库重启后清空，MySQL 环境须先执行该脚本。两种模式的 Office 导出都使用 Apache POI。
+- 请安装 Python 3.10+，可通过 `--app.sandbox.python=python3` 或解释器绝对路径指定命令。每个调试会话使用独立进程，支持基本表达式、循环、函数和普通数据类。禁止导入、文件访问和动态求值。限制为 10 个会话、128 MiB 进程内存、每次指令 4 秒、5000 步、16 KiB 输出。闲置 3 分钟后定期回收。
+- 该实现面向本机可信教学演示。解释器限制和语法检查无法提供容器级隔离，接收不受信任的代码前需另行部署隔离环境。
+
 ### 1. 后端编译、单测与启动
 
 ```bash
@@ -133,7 +147,7 @@ npm run dev
 | `teacherai.mock.block2-rag` | `true` | 区块 2 资料管理与 RAG 检索 | 区块 2 同学在 `application-local.yml` 设为 `false` 测试真实解析检索 |
 | `teacherai.mock.block3-chat` | `true` | 区块 3 对话意图与编排控制器 | 区块 3 同学在 `application-local.yml` 设为 `false` 测试真实状态机编排 |
 | `teacherai.mock.block4-lesson` | `true` | 区块 4 课时版本服务、代码块查询与导出 | 区块 4 同学在 `application-local.yml` 设为 `false` 测试真实版本库与 POI 导出 |
-| `teacherai.mock.block5-runtime` | `true` | 区块 5 调试会话与模拟步进内核 | 区块 5 同学在 `application-local.yml` 设为 `false` 测试真实 Python `bdb` 沙箱 |
+| `teacherai.mock.block5-runtime` | `true` | 区块 5 调试会话与模拟步进内核 | 区块 5 同学在 `application-local.yml` 设为 `false` 测试受限 CPython 子进程调试 |
 
 > **M3 全组联调关闭顺序**：严格按 **`区块 1 → 区块 2 / 4 → 区块 3 → 区块 5`** 逐一关闭 Mock 开关，每关一个即在前端走通对应链路，避免排障范围失控。
 

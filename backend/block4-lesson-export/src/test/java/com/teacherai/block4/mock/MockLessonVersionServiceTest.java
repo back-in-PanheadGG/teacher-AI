@@ -343,7 +343,7 @@ class MockLessonVersionServiceTest {
     }
 
     @Test
-    void nonHtmlExportAndMissingResourcesUseExistingErrorCodes() {
+    void nonHtmlExportAndMissingResourcesUseExistingErrorCodes() throws Exception {
         VersionCommitResultDTO commit = service.commitAndRenderHtml(
                 "proj-docx", TestLessons.validCandidate(), "v2");
         LessonExportResponse docx = service.createExport(commit.versionId(), ExportFormat.DOCX);
@@ -351,8 +351,15 @@ class MockLessonVersionServiceTest {
         assertEquals("lesson-v2.docx", artifact.fileName());
         assertEquals("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 artifact.contentType());
-        assertTrue(new String(artifact.bytes(), StandardCharsets.UTF_8).contains("[Mock DOCX 导出占位文件]"));
-        assertFalse(new String(artifact.bytes(), StandardCharsets.UTF_8).contains("<!DOCTYPE html>"));
+        try (var word = new org.apache.poi.xwpf.usermodel.XWPFDocument(
+                new java.io.ByteArrayInputStream(artifact.bytes()))) {
+            assertEquals(TestLessons.validCandidate().title(), word.getParagraphs().getFirst().getText());
+        }
+        var pptx = service.createExport(commit.versionId(), ExportFormat.PPTX);
+        try (var slides = new org.apache.poi.xslf.usermodel.XMLSlideShow(
+                new java.io.ByteArrayInputStream(service.getExportArtifact(pptx.exportId()).bytes()))) {
+            assertTrue(slides.getSlides().size() > TestLessons.validCandidate().blocks().size());
+        }
 
         BusinessException nullFormat = assertThrows(BusinessException.class,
                 () -> service.createExport(commit.versionId(), null));

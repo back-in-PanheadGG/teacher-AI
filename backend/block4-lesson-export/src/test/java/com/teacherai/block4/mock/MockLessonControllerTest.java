@@ -49,7 +49,7 @@ class MockLessonControllerTest {
                 return true;
             }
         };
-        mockMvc = MockMvcBuilders.standaloneSetup(new MockLessonController(service, ownershipChecker)).build();
+        mockMvc = MockMvcBuilders.standaloneSetup(new com.teacherai.block4.controller.LessonController(service, ownershipChecker)).build();
     }
 
     @Test

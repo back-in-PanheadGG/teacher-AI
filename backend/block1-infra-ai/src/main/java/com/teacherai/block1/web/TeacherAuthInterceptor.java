@@ -38,6 +38,7 @@ public class TeacherAuthInterceptor implements HandlerInterceptor {
             teacherId = infraProperties.getDefaultTeacherId();
         }
         TeacherContext.setTeacherId(teacherId.trim());
+        request.setAttribute("teacherai.teacherId", teacherId.trim());
         return true;
     }
 
