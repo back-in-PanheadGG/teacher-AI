@@ -312,7 +312,7 @@ async function createSession(projectId, revision, restore) {
             ? ids.filter(id => props.materials.some(item => item.materialId === id))
             : ids)
         }
-        const taskId = generating.value ? history.activeTaskId : saved.taskId
+        const taskId = saved.taskId
         if (taskId && ['GENERATING', 'COMPLETED', 'READY_TO_GENERATE'].includes(history.status)) {
           if (generating.value) bindTask(taskId)
           await refreshTask(history.sessionId, taskId, revision)
@@ -474,9 +474,8 @@ watch([sessionId, sessionStatus, generating], ([id, status, active], _, cleanup)
     try {
       const history = await chatApi.getMessages(id)
       if (cancelled || !generating.value || revision !== projectRevision) return
-      const taskId = history.activeTaskId || generateTask.value?.taskId
+      const taskId = generateTask.value?.taskId
       if (taskId) {
-        if (generateTask.value?.taskId !== taskId) bindTask(taskId)
         await refreshTask(id, taskId, revision)
       }
       if (cancelled || !generating.value || history.status === 'GENERATING') return

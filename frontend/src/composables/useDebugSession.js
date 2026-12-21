@@ -99,7 +99,7 @@ export function useDebugSession(getContext) {
     } catch (error) {
       if (guard.isCurrent(revision)) {
         await stopAndCloseDebug()
-        if (error.response?.data?.code === 50305 || error.code === 50305) {
+        if (error.response?.data?.data?.runtimeAvailable === false) {
           debugStatus.value = 'UNAVAILABLE'
           debugLastMsg.value = 'Python 不可用，当前仅可查看代码。请检查解释器配置后重新加载。'
         } else {

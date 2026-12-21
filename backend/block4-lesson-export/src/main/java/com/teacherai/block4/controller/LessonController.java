@@ -95,7 +95,7 @@ public class LessonController {
             return CompletableFuture.supplyAsync(
                     () -> ApiResponse.ok(lessonService.createExport(versionId, req.format())), exports);
         } catch (RejectedExecutionException busy) {
-            throw new BusinessException(ErrorCode.EXPORT_CAPACITY_FULL);
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "导出队列已满，请稍后重试");
         }
     }
 

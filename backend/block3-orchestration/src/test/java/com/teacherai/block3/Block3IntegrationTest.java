@@ -437,7 +437,6 @@ class Block3IntegrationTest {
         String taskId = generated.path("taskId").asString();
         try {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            assertThat(getMessages(sessionId).path("data").path("activeTaskId").asString()).isEqualTo(taskId);
             mockMvc.perform(post("/api/sessions/{sessionId}/generate", sessionId)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{}"))

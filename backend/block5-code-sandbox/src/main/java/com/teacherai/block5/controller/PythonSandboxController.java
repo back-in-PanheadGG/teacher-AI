@@ -4,7 +4,7 @@ import com.teacherai.block5.runtime.DebugRuntimeAdapter;
 import com.teacherai.block5.runtime.PythonRuntimeAdapter;
 import com.teacherai.contract.common.ApiResponse;
 import com.teacherai.contract.common.BusinessException;
-import com.teacherai.contract.common.TeacherRequest;
+import java.security.Principal;
 import com.teacherai.contract.common.ErrorCode;
 import com.teacherai.contract.common.IdGenerator;
 import com.teacherai.contract.lesson.LessonCodeQueryService;
@@ -32,12 +32,14 @@ import java.util.concurrent.TimeUnit;
 public class PythonSandboxController {
     private final LessonCodeQueryService lessons;
     private final ObjectMapper json;
+    private final Principal teacher;
     private final String python;
     private final Semaphore slots = new Semaphore(10);
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
 
-    public PythonSandboxController(LessonCodeQueryService lessons, ObjectMapper json,
+    public PythonSandboxController(LessonCodeQueryService lessons, ObjectMapper json, Principal teacher,
                                    @Value("${app.sandbox.python:python}") String python) {
+        this.teacher = teacher;
         this.lessons = lessons;
         this.json = json;
         this.python = python;
@@ -52,8 +54,7 @@ public class PythonSandboxController {
     }
 
     @PostMapping
-    public ApiResponse<CodeSessionDTO> create(@RequestBody CreateCodeSessionRequest req,
-                                              @RequestAttribute(TeacherRequest.ID) String owner) {
+    public ApiResponse<CodeSessionDTO> create(@RequestBody CreateCodeSessionRequest req) {
         String source = req.customCode();
         String language = req.language();
         if (source == null || source.isBlank()) {
@@ -69,7 +70,7 @@ public class PythonSandboxController {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "请提供不超过 5000 行、65536 字符的代码");
         if (!slots.tryAcquire()) throw new BusinessException(ErrorCode.SANDBOX_CAPACITY_FULL);
         try {
-            Session session = new Session(owner, source);
+            Session session = new Session(teacher.getName(), source);
             sessions.put(session.id, session);
             return ApiResponse.ok(new CodeSessionDTO(session.id, req.versionId(), req.codeBlockId(), "python", source,
                     session.runtime.capabilities(), "READY"));
@@ -80,9 +81,8 @@ public class PythonSandboxController {
     }
 
     @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter events(@PathVariable String id,
-                             @RequestAttribute(TeacherRequest.ID) String owner) throws IOException {
-        Session session = require(id, owner);
+    public SseEmitter events(@PathVariable String id) throws IOException {
+        Session session = require(id, teacher.getName());
         synchronized (session) {
             if (session.closed) throw new BusinessException(ErrorCode.CODE_SESSION_NOT_FOUND);
             SseEmitter stream = new SseEmitter(180000L);
@@ -97,15 +97,13 @@ public class PythonSandboxController {
     }
 
     @PostMapping("/{id}/commands")
-    public ApiResponse<DebugCommandAckDTO> command(@PathVariable String id, @RequestBody DebugCommandRequest cmd,
-                                                   @RequestAttribute(TeacherRequest.ID) String owner) {
-        return ApiResponse.ok(require(id, owner).execute(cmd));
+    public ApiResponse<DebugCommandAckDTO> command(@PathVariable String id, @RequestBody DebugCommandRequest cmd) {
+        return ApiResponse.ok(require(id, teacher.getName()).execute(cmd));
     }
 
     @DeleteMapping("/{id}")
-    public ApiResponse<CloseCodeSessionDTO> close(@PathVariable String id,
-                                                 @RequestAttribute(TeacherRequest.ID) String owner) {
-        require(id, owner).dispose();
+    public ApiResponse<CloseCodeSessionDTO> close(@PathVariable String id) {
+        require(id, teacher.getName()).dispose();
         return ApiResponse.ok(new CloseCodeSessionDTO(true, true));
     }
 

@@ -7,11 +7,5 @@ public record SessionMessagesResponse(
         String sessionId,
         SessionStatus status,
         IntentSnapshotDTO intent,
-        List<ChatMessageDTO> messages,
-        String activeTaskId
-) {
-    public SessionMessagesResponse(String sessionId, SessionStatus status, IntentSnapshotDTO intent,
-                                   List<ChatMessageDTO> messages) {
-        this(sessionId, status, intent, messages, null);
-    }
-}
+        List<ChatMessageDTO> messages
+) {}

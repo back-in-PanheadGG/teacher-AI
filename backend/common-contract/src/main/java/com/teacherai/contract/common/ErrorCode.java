@@ -36,7 +36,6 @@ public enum ErrorCode {
     GENERATION_IN_PROGRESS(40903, 409, "课时正在生成中，请勿重复提交"),
 
     // 429xx 限流与容量上限
-    EXPORT_CAPACITY_FULL(42902, 429, "导出队列已满，请稍后重试"),
     SANDBOX_CAPACITY_FULL(42901, 429, "沙箱并发会话已满，请稍后再试"),
 
     // 50xxx 服务端/上游错误
@@ -44,7 +43,6 @@ public enum ErrorCode {
     PARSE_FAILED(50201, 502, "资料解析失败"),
     TRANSCRIBE_FAILED(50202, 502, "语音转写失败"),
     MODEL_CALL_FAILED(50203, 502, "大模型调用失败"),
-    SANDBOX_UNAVAILABLE(50305, 503, "Python runtime unavailable"),
     MODEL_OR_SANDBOX_TIMEOUT(50401, 504, "模型或沙箱执行超时");
 
     private final int code;
