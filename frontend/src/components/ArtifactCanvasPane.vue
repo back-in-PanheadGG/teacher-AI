@@ -51,18 +51,18 @@
     </div>
     <div v-show="mode === 'knowledge'" :id="`${tabId}-panel-knowledge`" class="pane-body"
       role="tabpanel" :aria-labelledby="`${tabId}-knowledge`">
-      <KnowledgeBaseView :project-id="projectId" :materials="materials" @refresh-materials="emit('refresh-materials')" />
+      <KnowledgeBaseView v-if="knowledgeOpened" :project-id="projectId" :materials="materials" @refresh-materials="emit('refresh-materials')" />
     </div>
   </aside>
 </template>
 
 <script setup>
-import { computed, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, useId, watch } from 'vue'
 import { lessonApi } from '../api/endpoints'
 import { useRevisionGuard } from '../composables/useRevisionGuard'
 import LessonCanvasView from './artifact/LessonCanvasView.vue'
 import CodeSandboxView from './artifact/CodeSandboxView.vue'
-import KnowledgeBaseView from './artifact/KnowledgeBaseView.vue'
+const KnowledgeBaseView = defineAsyncComponent(() => import('./artifact/KnowledgeBaseView.vue'))
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -72,6 +72,10 @@ const props = defineProps({
   materials: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['update:mode', 'refresh-materials'])
+const knowledgeOpened = ref(false)
+watch(() => props.mode, mode => {
+  if (mode === 'knowledge') knowledgeOpened.value = true
+}, { immediate: true })
 const tabId = useId()
 const versions = ref([])
 const selectedVersionId = ref('')

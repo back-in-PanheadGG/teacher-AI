@@ -99,7 +99,12 @@ export function useDebugSession(getContext) {
     } catch (error) {
       if (guard.isCurrent(revision)) {
         await stopAndCloseDebug()
-        debugLastMsg.value = '沙箱启动失败，请检查代码或重试。'
+        if (error.response?.data?.data?.runtimeAvailable === false) {
+          debugStatus.value = 'UNAVAILABLE'
+          debugLastMsg.value = 'Python 不可用，当前仅可查看代码。请检查解释器配置后重新加载。'
+        } else {
+          debugLastMsg.value = '沙箱启动失败，请检查代码或重试。'
+        }
       }
       console.warn('启动代码沙箱失败', error)
     } finally {

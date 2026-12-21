@@ -45,7 +45,7 @@ teacherai:
     block3-chat: true     # false 时激活 Block3 真实多轮意图状态机与编排引擎
     block4-lesson: true   # false 时激活 Block4 真实不可变版本库与 POI 导出引擎
     block4-code: true     # 预留：区块 4 代码块只读查询独立开关（当前与 block4-lesson 共用实现）
-    block5-runtime: true  # false 时激活 Block5 真实 Python bdb / Docker 受限沙箱内核
+    block5-runtime: true  # false 时激活 Block5 受限 CPython 子进程调试
 
 # ------------------------------------------------------------------------------
 # Block 1：AI 模型适配中台与基础设施底座

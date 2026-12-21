@@ -14,7 +14,14 @@
 
     <el-table :data="materials" row-key="materialId" size="small" class="materials-table" height="100%"
       empty-text="暂无教学资料">
-      <el-table-column prop="fileName" label="文件名" min-width="110" show-overflow-tooltip />
+      <el-table-column label="文件名" min-width="110">
+        <template #default="{ row }">
+          <span>{{ row.fileName }}</span>
+          <div v-if="row.status === 'FAILED'" class="parse-error">
+            {{ row.errorMsg || '资料解析失败' }}。请检查文件后重新上传。
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column label="用途" width="74" show-overflow-tooltip>
         <template #default="{ row }"><span class="usage-badge">{{ row.usageTag || '—' }}</span></template>
       </el-table-column>
@@ -30,7 +37,7 @@
       </el-table-column>
       <el-table-column label="操作" width="96" align="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click="openChunks(row)">切片</el-button>
+          <el-button link type="primary" size="small" :disabled="row.status !== 'READY'" @click="openChunks(row)">切片</el-button>
           <el-button link type="danger" size="small" :loading="deletingMaterialId === row.materialId"
             :disabled="!!deletingMaterialId" @click="deleteMaterial(row)">删除</el-button>
         </template>
@@ -54,7 +61,7 @@
 
 <script setup>
 import { ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElTable, ElTableColumn } from 'element-plus'
 import { materialApi } from '../../api/endpoints'
 import { useRevisionGuard } from '../../composables/useRevisionGuard'
 import { MATERIAL_ACCEPT, USAGE_TAG_OPTIONS } from '../../constants/workspace'
@@ -147,6 +154,7 @@ async function deleteMaterial(row) {
 </script>
 
 <style scoped>
+.parse-error { color: var(--el-color-danger); overflow-wrap: anywhere; font-size: 12px; }
 .knowledge-stage {
   display: flex;
   flex: 1;

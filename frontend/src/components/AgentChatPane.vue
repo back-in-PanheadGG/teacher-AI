@@ -19,7 +19,7 @@
         </div>
       </div>
       <div class="chat-actions">
-        <el-button size="small" :icon="ChatDotRound" :disabled="initializing || sending || transcribing" @click="initSession">
+        <el-button size="small" :icon="ChatDotRound" :disabled="initializing || sending || transcribing || generating" @click="initSession()">
           新对话
         </el-button>
         <el-button size="small" :icon="Monitor" :aria-expanded="canvasVisible" @click="$emit('toggle-canvas')">
@@ -207,7 +207,8 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ChatDotRound, FolderOpened, Menu, Microphone, Monitor, Position } from '@element-plus/icons-vue'
-import { audioApi, chatApi } from '../api/endpoints'
+import { mergeTasks, workspaceState } from '../kernel/workspaceState'
+import { audioApi, chatApi, getTeacherId, taskApi } from '../api/endpoints'
 import { AUDIO_ACCEPT, PIPELINE_STEPS, SESSION_STATUS_META, STARTER_PROMPTS } from '../constants/workspace'
 import { renderMarkdown } from '../utils/markdown'
 import { copyCode } from '../utils/copyCode'
@@ -216,7 +217,7 @@ const props = defineProps({
   projectId: { type: String, required: true },
   materials: { type: Array, default: () => [] },
   boundMaterialIds: { type: Array, default: () => [] },
-  latestTaskEvent: { type: Object, default: null },
+  tasks: { type: Array, default: () => [] },
   canvasVisible: { type: Boolean, default: true },
 })
 
@@ -281,19 +282,51 @@ async function scrollToBottom() {
   if (scrollAreaRef.value) scrollAreaRef.value.scrollTop = scrollAreaRef.value.scrollHeight
 }
 
-function initSession() {
+function initSession(restore = false) {
   if (!props.projectId) return
   if (sessionRequest) return sessionRequest
   const revision = projectRevision
   initializing.value = true
-  sessionRequest = createSession(props.projectId, revision)
+  sessionRequest = createSession(props.projectId, revision, restore)
   return sessionRequest
 }
 
-async function createSession(projectId, revision) {
+async function createSession(projectId, revision, restore) {
+  const state = workspaceState(getTeacherId(), projectId)
+  const saved = restore ? state.read() : {}
   try {
+    if (saved.sessionId) {
+      try {
+        const history = await chatApi.getMessages(saved.sessionId)
+        if (revision !== projectRevision) return
+        sessionId.value = history.sessionId
+        sessionStatus.value = history.status
+        messages.value = history.messages || []
+        intent.value = messages.value.length ? history.intent : null
+        missingFields.value = history.intent?.missingFields || []
+        canGenerate.value = ['READY_TO_GENERATE', 'COMPLETED'].includes(history.status)
+        generating.value = history.status === 'GENERATING'
+        if (history.intent?.boundMaterialIds) {
+          const ids = history.intent.boundMaterialIds
+          emit('update:boundMaterialIds', props.materials.length
+            ? ids.filter(id => props.materials.some(item => item.materialId === id))
+            : ids)
+        }
+        const taskId = saved.taskId
+        if (taskId && ['GENERATING', 'COMPLETED', 'READY_TO_GENERATE'].includes(history.status)) {
+          if (generating.value) bindTask(taskId)
+          await refreshTask(history.sessionId, taskId, revision)
+        }
+        void scrollToBottom()
+        return
+      } catch (error) {
+        if (revision !== projectRevision) return
+        if (![403, 404].includes(error.response?.status)) throw error
+      }
+    }
     const dto = await chatApi.createSession(projectId)
     if (revision !== projectRevision) return
+    state.write({ sessionId: dto.sessionId })
     sessionId.value = dto.sessionId
     sessionStatus.value = dto.status
     messages.value = []
@@ -370,6 +403,8 @@ async function sendChatMessage(content, inputType = 'TEXT') {
     if (revision !== projectRevision) return
 
     sent = true
+    generateTask.value = null
+    workspaceState(getTeacherId(), props.projectId).write({ sessionId: id })
     intent.value = reply.intent
     missingFields.value = reply.missingFields || []
     canGenerate.value = Boolean(reply.canGenerate)
@@ -392,21 +427,76 @@ defineExpose({ sendCourseStarter: sendChatMessage })
 async function triggerGenerate() {
   if (!sessionId.value || !canGenerate.value || generating.value || sending.value) return
   const id = sessionId.value
+  generateTask.value = null
+  workspaceState(getTeacherId(), props.projectId).write({ sessionId: id })
   generating.value = true
   try {
     const result = await chatApi.generate(id)
     if (sessionId.value !== id) return
+    workspaceState(getTeacherId(), props.projectId).write({ sessionId: id, taskId: result.taskId })
     if (generateTask.value?.taskId !== result.taskId) {
       generating.value = true
       sessionStatus.value = 'GENERATING'
       generateTask.value = { taskId: result.taskId, status: 'PENDING', progress: 5, message: '正在启动教学编排…' }
+      const early = props.tasks.find(task => task.taskId === result.taskId)
+      if (early) applyTask(early)
     }
     await scrollToBottom()
   } catch (error) {
-    if (sessionId.value === id) generating.value = false
+    if (sessionId.value === id) sessionStatus.value = 'GENERATING'
     console.warn('启动课时编排失败', error)
   }
 }
+
+function bindTask(taskId) {
+  workspaceState(getTeacherId(), props.projectId).write({ sessionId: sessionId.value, taskId })
+  generateTask.value = { taskId, status: 'PENDING', progress: 0 }
+}
+
+async function refreshTask(id, taskId, revision) {
+  const task = await taskApi.get(taskId).catch(() => null)
+  if (revision !== projectRevision || sessionId.value !== id) return
+  if ((generating.value || generateTask.value) && generateTask.value?.taskId !== taskId) return
+  const candidates = [generateTask.value, ...props.tasks, task]
+    .filter(item => item?.taskId === taskId && item.projectId === props.projectId)
+  const [latest] = mergeTasks([], candidates, 1)
+  if (!latest) return
+  if (generating.value) applyTask(latest)
+  else if (['FAILED', 'SUCCEEDED'].includes(latest.status)) generateTask.value = latest
+}
+
+// A reload may happen before the generate response reaches session storage.
+watch([sessionId, sessionStatus, generating], ([id, status, active], _, cleanup) => {
+  if (!id || status !== 'GENERATING' || !active) return
+  const revision = projectRevision
+  let cancelled = false
+  let timer
+  async function reconcile() {
+    try {
+      const history = await chatApi.getMessages(id)
+      if (cancelled || !generating.value || revision !== projectRevision) return
+      const taskId = generateTask.value?.taskId
+      if (taskId) {
+        await refreshTask(id, taskId, revision)
+      }
+      if (cancelled || !generating.value || history.status === 'GENERATING') return
+      generating.value = false
+      generateTask.value = null
+      sessionStatus.value = history.status
+      canGenerate.value = ['READY_TO_GENERATE', 'COMPLETED'].includes(history.status)
+      if (history.status === 'COMPLETED') emit('lesson-generated', {})
+    } catch (error) {
+      console.warn('恢复生成进度失败', error)
+    } finally {
+      if (!cancelled && generating.value) timer = setTimeout(reconcile, 2500)
+    }
+  }
+  timer = setTimeout(reconcile, 2500)
+  cleanup(() => {
+    cancelled = true
+    clearTimeout(timer)
+  })
+})
 
 function formatTime(value) {
   const date = new Date(value)
@@ -425,13 +515,22 @@ watch(() => props.projectId, () => {
   generating.value = false
   sending.value = false
   transcribing.value = false
-  initSession()
+  inputText.value = ''
+  showIntentJson.value = false
+  initSession(true)
 }, { immediate: true })
 
-watch(() => props.latestTaskEvent, (event) => {
+watch(() => props.tasks, tasks => {
+  if (!generating.value || !generateTask.value) return
+  const task = tasks.find(item => item.taskId === generateTask.value.taskId)
+  if (task && task !== generateTask.value) applyTask(task)
+})
+
+function applyTask(event) {
   if (!event || event.projectId !== props.projectId || event.taskType !== 'GENERATE') return
   const repeatedSuccess = generateTask.value?.taskId === event.taskId && generateTask.value?.status === 'SUCCEEDED'
   generateTask.value = event
+  if (['SUCCEEDED', 'FAILED'].includes(event.status)) canGenerate.value = true
 
   if (event.status === 'SUCCEEDED') {
     generating.value = false
@@ -448,7 +547,7 @@ watch(() => props.latestTaskEvent, (event) => {
     sessionStatus.value = 'GENERATING'
   }
   void scrollToBottom()
-})
+}
 
 onBeforeUnmount(() => {
   projectRevision++

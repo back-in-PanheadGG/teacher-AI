@@ -12,7 +12,7 @@
         <el-option v-for="(option, index) in variants" :key="option.variantId || index" :value="index"
           :label="option.label || '变体 ' + (index + 1)" />
       </el-select>
-      <el-button type="primary" size="small" :loading="starting" :disabled="!selectedBlock || busy || !!sessionId"
+      <el-button type="primary" size="small" :loading="starting" :disabled="!selectedBlock || busy || !!sessionId || debugStatus === 'UNAVAILABLE'"
         @click="startDebugSession()">启动沙箱</el-button>
       <div class="debug-controls">
         <el-button v-for="action in debugCommands" :key="action.command" size="small"

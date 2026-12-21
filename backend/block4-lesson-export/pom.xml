@@ -16,6 +16,15 @@
 
   <dependencies>
     <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-jdbc</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.poi</groupId>
+      <artifactId>poi-ooxml</artifactId>
+      <version>5.4.1</version>
+    </dependency>
+    <dependency>
       <groupId>com.teacherai</groupId>
       <artifactId>common-contract</artifactId>
     </dependency>
@@ -34,4 +43,17 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+  <build>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <resource>
+        <directory>../../docs/sql</directory>
+        <includes>
+          <include>04_lesson.sql</include>
+        </includes>
+      </resource>
+    </resources>
+  </build>
 </project>

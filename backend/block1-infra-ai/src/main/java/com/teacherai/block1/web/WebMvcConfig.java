@@ -5,6 +5,8 @@ import com.teacherai.block1.system.InfraProperties;
 import com.teacherai.block1.system.MockFlagsProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Bean;
+import java.security.Principal;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
@@ -20,6 +22,12 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @EnableAsync
 @EnableConfigurationProperties({AiProperties.class, InfraProperties.class, MockFlagsProperties.class})
 public class WebMvcConfig implements WebMvcConfigurer {
+
+    @Bean
+    Principal currentTeacher() {
+        // Resolve on the request thread, never capture a teacher at startup.
+        return TeacherContext::getTeacherId;
+    }
 
     private final TeacherAuthInterceptor teacherAuthInterceptor;
 

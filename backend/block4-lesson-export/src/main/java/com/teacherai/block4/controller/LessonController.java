@@ -1,5 +1,6 @@
-package com.teacherai.block4.mock;
+package com.teacherai.block4.controller;
 
+import com.teacherai.block4.service.LessonService;
 import com.teacherai.contract.common.ApiResponse;
 import com.teacherai.contract.common.ProjectOwnershipChecker;
 import com.teacherai.contract.lesson.LessonExportRequest;
@@ -9,7 +10,6 @@ import com.teacherai.contract.lesson.LessonSnapshotDTO;
 import com.teacherai.contract.lesson.LessonVersionSummaryDTO;
 import com.teacherai.contract.lesson.VersionCommitResultDTO;
 import jakarta.validation.Valid;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -21,21 +21,36 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import jakarta.annotation.PreDestroy;
+import com.teacherai.contract.common.BusinessException;
+import com.teacherai.contract.common.ErrorCode;
 
 /**
- * 区块 4 Mock REST 控制器（薄入口层）：负责路由分发与项目归属校验，
- * 具体快照版本控制、校验与 HTML 渲染由 {@link MockLessonVersionService} 协同完成。
+ * 区块 4 REST 控制器（薄入口层）：负责路由分发与项目归属校验，
+ * 具体快照版本控制、校验与 HTML 渲染由 {@link LessonService} 协同完成。
  */
 @RestController
 @RequestMapping("/api")
-@ConditionalOnProperty(name = "teacherai.mock.block4-lesson", havingValue = "true", matchIfMissing = true)
-public class MockLessonController {
+public class LessonController {
 
-    private final MockLessonVersionService lessonService;
+    private final ThreadPoolExecutor exports = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(16), Thread.ofPlatform().daemon().name("lesson-export-", 0).factory());
+
+    @PreDestroy
+    void stopExports() {
+        exports.shutdown();
+    }
+
+    private final LessonService lessonService;
     private final ProjectOwnershipChecker projectOwnershipChecker;
 
-    public MockLessonController(MockLessonVersionService lessonService,
-                                ProjectOwnershipChecker projectOwnershipChecker) {
+    public LessonController(LessonService lessonService,
+                            ProjectOwnershipChecker projectOwnershipChecker) {
         this.lessonService = lessonService;
         this.projectOwnershipChecker = projectOwnershipChecker;
     }
@@ -55,6 +70,7 @@ public class MockLessonController {
 
     @GetMapping(value = "/versions/{versionId}/preview", produces = MediaType.TEXT_HTML_VALUE)
     public ResponseEntity<String> previewHtml(@PathVariable String versionId) {
+        projectOwnershipChecker.requireOwnedProject(lessonService.getVersion(versionId).projectId());
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("text/html; charset=UTF-8"))
                 .body(lessonService.renderPreviewHtml(versionId));
@@ -64,24 +80,29 @@ public class MockLessonController {
     public ApiResponse<VersionCommitResultDTO> patchVersion(
             @PathVariable String versionId,
             @Valid @RequestBody LessonPatchRequest req) {
-        String targetVersionId = req.baseVersionId() != null ? req.baseVersionId() : versionId;
-        LessonSnapshotDTO base = lessonService.getVersion(targetVersionId);
+        LessonSnapshotDTO base = lessonService.getVersion(versionId);
         projectOwnershipChecker.requireOwnedProject(base.projectId());
         return ApiResponse.ok(lessonService.applyPatch(versionId, req));
     }
 
     @PostMapping("/versions/{versionId}/exports")
-    public ApiResponse<LessonExportResponse> exportVersion(
+    public CompletableFuture<ApiResponse<LessonExportResponse>> exportVersion(
             @PathVariable String versionId,
             @Valid @RequestBody LessonExportRequest req) {
         LessonSnapshotDTO snapshot = lessonService.getVersion(versionId);
         projectOwnershipChecker.requireOwnedProject(snapshot.projectId());
-        return ApiResponse.ok(lessonService.createExport(versionId, req.format()));
+        try {
+            return CompletableFuture.supplyAsync(
+                    () -> ApiResponse.ok(lessonService.createExport(versionId, req.format())), exports);
+        } catch (RejectedExecutionException busy) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "导出队列已满，请稍后重试");
+        }
     }
 
     @GetMapping("/exports/{exportId}/download")
     public ResponseEntity<byte[]> downloadExport(@PathVariable String exportId) {
-        MockLessonVersionService.ExportArtifact artifact = lessonService.getExportArtifact(exportId);
+        LessonService.ExportArtifact artifact = lessonService.getExportArtifact(exportId);
+        projectOwnershipChecker.requireOwnedProject(artifact.projectId());
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + artifact.fileName() + "\"")
                 .contentType(MediaType.parseMediaType(artifact.contentType()))

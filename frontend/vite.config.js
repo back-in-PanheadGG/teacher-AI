@@ -20,6 +20,15 @@ export default defineConfig(() => {
         })
       },
     }],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [{ name: 'vue-runtime', test: /node_modules[\\/](?:@vue|vue)[\\/]/ }],
+          },
+        },
+      },
+    },
     server: {
       port: 5173,
       strictPort: true,

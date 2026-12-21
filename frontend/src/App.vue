@@ -62,7 +62,7 @@
           :project-id="currentProjectId"
           :materials="materials"
           v-model:bound-material-ids="boundMaterialIds"
-          :latest-task-event="latestTaskEvent"
+          :tasks="taskEvents"
           :canvas-visible="canvasVisible"
           :inert="overlayOpen"
           @lesson-generated="handleLessonGenerated"
@@ -149,7 +149,8 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Close, Menu } from '@element-plus/icons-vue'
-import { buildProjectEventsUrl, materialApi, projectApi, systemApi } from './api/endpoints'
+import { workspaceState, mergeTasks } from './kernel/workspaceState'
+import { buildProjectEventsUrl, getTeacherId, taskApi, materialApi, projectApi, systemApi } from './api/endpoints'
 import AgentSidebar from './components/AgentSidebar.vue'
 import AgentChatPane from './components/AgentChatPane.vue'
 import ArtifactCanvasPane from './components/ArtifactCanvasPane.vue'
@@ -172,7 +173,6 @@ const startingCourse = ref(false)
 const materials = ref([])
 const boundMaterialIds = ref([])
 const systemInfo = ref(null)
-const latestTaskEvent = ref(null)
 const activeParseTask = ref(null)
 const taskEvents = ref([])
 const { connected: sseConnected, connect, disconnect } = useEventStream()
@@ -294,6 +294,15 @@ function connectProjectSse(projectId) {
   }
 
   connect(buildProjectEventsUrl(projectId), {
+    async connected() {
+      try {
+        const tasks = await taskApi.listByProject(projectId)
+        if (currentProjectId.value !== projectId) return
+        taskEvents.value = mergeTasks(taskEvents.value, tasks, MAX_TASK_EVENTS)
+      } catch (error) {
+        console.warn('恢复项目任务失败', error)
+      }
+    },
     task_update(event) {
       let data
       try {
@@ -303,9 +312,7 @@ function connectProjectSse(projectId) {
       }
       if (!data || data.projectId && data.projectId !== currentProjectId.value) return
 
-      latestTaskEvent.value = data
-      taskEvents.value.unshift(data)
-      if (taskEvents.value.length > MAX_TASK_EVENTS) taskEvents.value.pop()
+      taskEvents.value = mergeTasks(taskEvents.value, [data], MAX_TASK_EVENTS)
       if (data.taskType === 'PARSE') {
         activeParseTask.value = data
         if (['SUCCEEDED', 'FAILED', 'RUNNING'].includes(data.status)) void loadMaterials()
@@ -318,7 +325,9 @@ async function loadProjects() {
   try {
     projects.value = await projectApi.list() || []
     if (projects.value.length && !currentProjectId.value) {
-      await handleProjectSwitch(projects.value[0].projectId)
+      const previous = workspaceState(getTeacherId()).read().projectId
+      const selected = projects.value.find(item => item.projectId === previous) || projects.value[0]
+      await handleProjectSwitch(selected.projectId)
     }
   } catch (error) {
     console.warn('加载备课项目失败', error)
@@ -352,7 +361,7 @@ async function handleProjectSwitch(projectId) {
   sidebarOpen.value = false
   if (projectId === currentProjectId.value) return
   currentProjectId.value = projectId
-  latestTaskEvent.value = null
+  workspaceState(getTeacherId()).write({ projectId })
   activeParseTask.value = null
   taskEvents.value = []
   boundMaterialIds.value = []

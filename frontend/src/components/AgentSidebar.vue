@@ -81,6 +81,8 @@
               type="button"
               class="material-row"
               :aria-pressed="isBound(material.materialId)"
+              :disabled="material.status === 'FAILED'"
+              :title="material.errorMsg || material.fileName"
               @click="toggleBind(material.materialId)"
             >
               <el-icon class="material-icon" aria-hidden="true">
