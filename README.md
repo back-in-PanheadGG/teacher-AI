@@ -100,7 +100,7 @@ cp backend/app-bootstrap/src/main/resources/application-local.yml.example \
 java -jar (Get-Item app-bootstrap/target/*.jar).FullName --server.address=127.0.0.1 --teacherai.mock.block2-rag=false --teacherai.mock.block3-chat=false --teacherai.mock.block4-lesson=false --teacherai.mock.block4-code=false --teacherai.mock.block5-runtime=false
 ```
 
-在 `frontend` 目录运行 `npm run dev`。上述配置保留区块 1 模拟模型和语音，意图可能固定为单链表课程。
+在 `frontend` 目录运行 `npm run dev`。上述配置保留区块 1 模拟模型和语音，可解析新课向导及常用追问，实验代码使用单链表示例。
 
 - 正式模式按项目从 v1 开始追加版本。H2 自动加载 `docs/sql/04_lesson.sql`，默认内存库重启后清空，MySQL 环境须先执行该脚本。两种模式的 Office 导出都使用 Apache POI。
 - 请安装 Python 3.10+，可通过 `--app.sandbox.python=python3` 或解释器绝对路径指定命令。每个调试会话使用独立进程，支持基本表达式、循环、函数和普通数据类。禁止导入、文件访问和动态求值。限制为 10 个会话、128 MiB 进程内存、每次指令 4 秒、5000 步、16 KiB 输出。闲置 3 分钟后定期回收。

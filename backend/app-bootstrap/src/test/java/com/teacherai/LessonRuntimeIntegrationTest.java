@@ -29,6 +29,28 @@ class LessonRuntimeIntegrationTest {
     @Autowired LessonVersionService lessons;
 
     @Test
+    void demoIntentUsesTheWizardAndPreservesFollowUpAnswers() throws Exception {
+        var created = mvc.perform(post("/api/projects/proj-demo-001/sessions"))
+                .andExpect(status().isOk()).andReturn();
+        String id = json.readTree(created.getResponse().getContentAsByteArray()).at("/data/sessionId").asString();
+        String path = "/api/sessions/" + id + "/messages";
+        mvc.perform(post(path).contentType("application/json").content("""
+                {"content":"帮我备一节二叉树遍历的课"}
+                """)).andExpect(jsonPath("$.data.canGenerate").value(false));
+        mvc.perform(post(path).contentType("application/json").content("""
+                {"content":"高中学生，9分钟，不需要代码"}
+                """)).andExpect(jsonPath("$.data.intent.topic").value("二叉树遍历"))
+                .andExpect(jsonPath("$.data.intent.durationMinutes").value(9))
+                .andExpect(jsonPath("$.data.intent.needCodeDemo").value(false))
+                .andExpect(jsonPath("$.data.canGenerate").value(true));
+        mvc.perform(post(path).contentType("application/json").content("""
+                {"content":"课题：排序算法\\n授课对象：大一新生\\n课时时长：30 分钟\\n课堂实验：安排 Python 断点调试。"}
+                """)).andExpect(jsonPath("$.data.intent.topic").value("排序算法"))
+                .andExpect(jsonPath("$.data.intent.targetAudience").value("大一新生"))
+                .andExpect(jsonPath("$.data.intent.needCodeDemo").value(true));
+    }
+
+    @Test
     void storesFirstVersionAndProtectsHistoryAndDownloads() throws Exception {
         var result = mvc.perform(post("/api/projects").contentType("application/json")
                         .content("{\"name\":\"版本验收\",\"subject\":\"数学\"}"))

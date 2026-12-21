@@ -75,7 +75,9 @@ public class MockModelAdapterClient implements ModelAdapterClient {
         long start = System.currentTimeMillis();
         Object result;
         if (targetType == IntentSnapshotDTO.class) {
-            result = new IntentSnapshotDTO(
+            result = req != null && "INTENT_EXTRACT".equals(req.scene())
+                    ? extractDemoIntent(objectMapper.readTree(req.userPrompt()))
+                    : new IntentSnapshotDTO(
                     "数据结构：单链表的基本操作",
                     "大二计算机专业本科生",
                     45,
@@ -152,6 +154,43 @@ public class MockModelAdapterClient implements ModelAdapterClient {
         );
         modelLogService.recordSuccess(null, "VISION", "mock-vision-v1", System.currentTimeMillis() - start, 0);
         return frames;
+    }
+
+    /** Read the same wizard fields as the UI and retain earlier answers for follow-up turns. */
+    private IntentSnapshotDTO extractDemoIntent(JsonNode context) {
+        IntentSnapshotDTO previous = objectMapper.treeToValue(context.get("currentIntent"), IntentSnapshotDTO.class);
+        String text = context.path("latestUserMessage").asString("").strip();
+        Map<String, String> fields = new java.util.HashMap<>();
+        text.lines().forEach(line -> {
+            int split = line.indexOf('：');
+            if (split > 0) fields.put(line.substring(0, split).strip(), line.substring(split + 1).strip());
+        });
+        String topic = fields.get("课题");
+        if (topic == null) {
+            topic = previous.topic();
+            if (text.contains("二叉树")) topic = text.contains("遍历") ? "二叉树遍历" : "二叉树";
+            else if (text.contains("线性表对比")) topic = "线性表对比";
+            else if (text.contains("单链表")) topic = "单链表的基本操作";
+            else if (topic == null) topic = text.lines().findFirst().orElse("");
+        }
+        String audience = fields.get("授课对象");
+        if (audience == null) {
+            audience = previous.targetAudience();
+            if (text.contains("高中")) audience = "高中学生";
+            else if (text.contains("大二") || text.contains("本科")) audience = "本科二年级学生";
+            else if (text.contains("大一")) audience = "本科一年级学生";
+        }
+        Integer duration = previous.durationMinutes();
+        var minutes = java.util.regex.Pattern.compile("(?<!\\d)(\\d{1,6})\\s*(?:分钟|min)")
+                .matcher(fields.getOrDefault("课时时长", text));
+        if (minutes.find()) duration = Integer.parseInt(minutes.group(1));
+        String lab = fields.getOrDefault("课堂实验", text);
+        boolean needCode = previous.needCodeDemo() || lab.contains("代码") || lab.contains("调试")
+                || lab.toLowerCase(java.util.Locale.ROOT).contains("python");
+        if (lab.matches("(?s).*(纯讲义|(?:无需|不用|不需要|不要|无|关闭)(?:互动)?(?:代码|实验|调试)).*")) needCode = false;
+        List<String> points = topic.isBlank() ? List.of() : List.of(topic + "的核心概念", topic + "的应用实例");
+        return new IntentSnapshotDTO(topic, audience, duration, points, List.of(), needCode, List.of(),
+                fields.get("学生起点"), fields.get("课堂易错点"), fields.get("预期学习成果"));
     }
 
     private LessonCandidateDTO buildMockLessonCandidate(StructuredPrompt req) {
