@@ -61,7 +61,7 @@
 
 <script setup>
 import { ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElTable, ElTableColumn } from 'element-plus'
 import { materialApi } from '../../api/endpoints'
 import { useRevisionGuard } from '../../composables/useRevisionGuard'
 import { MATERIAL_ACCEPT, USAGE_TAG_OPTIONS } from '../../constants/workspace'

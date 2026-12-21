@@ -16,6 +16,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
@@ -79,6 +80,12 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Object>> handleNoResourceFound(NoResourceFoundException ex) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
                 .body(ApiResponse.error(40400, "请求的接口或资源不存在", null, TraceIdHolder.current()));
+    }
+
+    // The response stream is already unusable. Writing a JSON error would fail a second time.
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleClosedStream(AsyncRequestNotUsableException ex) {
+        log.debug("Async response closed [traceId={}]: {}", TraceIdHolder.current(), ex.getMessage());
     }
 
     @ExceptionHandler(Exception.class)
