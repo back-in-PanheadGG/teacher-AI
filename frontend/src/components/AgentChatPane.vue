@@ -456,6 +456,7 @@ function bindTask(taskId) {
 async function refreshTask(id, taskId, revision) {
   const task = await taskApi.get(taskId).catch(() => null)
   if (revision !== projectRevision || sessionId.value !== id) return
+  if ((generating.value || generateTask.value) && generateTask.value?.taskId !== taskId) return
   const candidates = [generateTask.value, ...props.tasks, task]
     .filter(item => item?.taskId === taskId && item.projectId === props.projectId)
   const [latest] = mergeTasks([], candidates, 1)
