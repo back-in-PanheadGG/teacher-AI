@@ -96,15 +96,19 @@ public abstract class LessonService implements LessonVersionService, LessonCodeQ
         return snapshot;
     }
 
+    protected static BusinessException conflict(LessonSnapshotDTO latest) {
+        return new BusinessException(
+                ErrorCode.VERSION_CONFLICT,
+                "基准版本已过期：当前最新版本为 v" + latest.versionNo() + " (" + latest.versionId() + ")，请刷新后重试",
+                Map.of("latestVersionId", latest.versionId(), "latestVersionNo", latest.versionNo())
+        );
+    }
+
     public VersionCommitResultDTO applyPatch(String versionId, LessonPatchRequest req) {
         LessonSnapshotDTO base = getVersion(versionId);
         LessonSnapshotDTO latest = latest(base.projectId());
         if (!latest.versionId().equals(base.versionId()) || !versionId.equals(req.baseVersionId())) {
-            throw new BusinessException(
-                    ErrorCode.VERSION_CONFLICT,
-                    "基准版本已过期：当前最新版本为 v" + latest.versionNo() + " (" + latest.versionId() + ")，请刷新后重试",
-                    Map.of("latestVersionId", latest.versionId(), "latestVersionNo", latest.versionNo())
-            );
+            throw conflict(latest);
         }
 
         boolean found = false;
@@ -139,8 +143,9 @@ public abstract class LessonService implements LessonVersionService, LessonCodeQ
         LessonCandidateDTO nextCandidate = new LessonCandidateDTO(
                 base.title(), base.learningObjectives(), null, null, updatedBlocks
         );
-        if (!latest(base.projectId()).versionId().equals(versionId)) {
-            throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+        latest = latest(base.projectId());
+        if (!latest.versionId().equals(versionId)) {
+            throw conflict(latest);
         }
         return commitSnapshot(base.projectId(), nextCandidate,
                 "局部修改块 [" + req.blockId() + "] (" + req.mode() + ")", base);

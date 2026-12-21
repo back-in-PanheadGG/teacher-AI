@@ -37,7 +37,7 @@ public final class PythonWorker implements AutoCloseable {
             reader = child.inputReader(StandardCharsets.UTF_8);
             writer = child.outputWriter(StandardCharsets.UTF_8);
         } catch (IOException failure) {
-            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "无法启动 Python，请检查解释器配置", failure);
+            throw new BusinessException(ErrorCode.SANDBOX_UNAVAILABLE, "无法启动 Python，请检查解释器配置", failure);
         }
         Reply reply = exchange(Map.of("source", source));
         if (!"READY".equals(reply.status())) {

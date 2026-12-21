@@ -68,9 +68,11 @@ class MockLessonControllerTest {
         assertTrue(previewHtml.contains("data-version-id=\"" + versionId + "\""));
         assertTrue(previewHtml.contains("data-gate=\"PASS\""));
 
-        MvcResult exportResult = mockMvc.perform(post("/api/versions/{versionId}/exports", versionId)
+        var pending = mockMvc.perform(post("/api/versions/{versionId}/exports", versionId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"format\":\"HTML\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.request().asyncStarted()).andReturn();
+        MvcResult exportResult = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch(pending))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.status").value("SUCCEEDED"))

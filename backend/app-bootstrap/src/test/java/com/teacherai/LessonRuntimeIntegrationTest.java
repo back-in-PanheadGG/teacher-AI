@@ -72,8 +72,10 @@ class LessonRuntimeIntegrationTest {
                 {"baseVersionId":"%s","mode":"MANUAL","blockId":"add","instructionOrContent":"新内容"}
                 """.formatted(first.versionId()))).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(40901));
-        var export = mvc.perform(post(path + "/exports").contentType("application/json")
+        var pending = mvc.perform(post(path + "/exports").contentType("application/json")
                         .content("{\"format\":\"DOCX\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.request().asyncStarted()).andReturn();
+        var export = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch(pending))
                 .andExpect(jsonPath("$.data.status").value("SUCCEEDED")).andReturn();
         String link = json.readTree(export.getResponse().getContentAsByteArray()).at("/data/downloadUrl").asString();
         mvc.perform(get(link).header("X-Teacher-Id", "another")).andExpect(status().isForbidden());

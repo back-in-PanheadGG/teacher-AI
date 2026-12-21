@@ -21,6 +21,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import jakarta.annotation.PreDestroy;
+import com.teacherai.contract.common.BusinessException;
+import com.teacherai.contract.common.ErrorCode;
 
 /**
  * 区块 4 REST 控制器（薄入口层）：负责路由分发与项目归属校验，
@@ -29,6 +37,14 @@ import java.util.List;
 @RestController
 @RequestMapping("/api")
 public class LessonController {
+
+    private final ThreadPoolExecutor exports = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(16), Thread.ofPlatform().daemon().name("lesson-export-", 0).factory());
+
+    @PreDestroy
+    void stopExports() {
+        exports.shutdown();
+    }
 
     private final LessonService lessonService;
     private final ProjectOwnershipChecker projectOwnershipChecker;
@@ -70,12 +86,17 @@ public class LessonController {
     }
 
     @PostMapping("/versions/{versionId}/exports")
-    public ApiResponse<LessonExportResponse> exportVersion(
+    public CompletableFuture<ApiResponse<LessonExportResponse>> exportVersion(
             @PathVariable String versionId,
             @Valid @RequestBody LessonExportRequest req) {
         LessonSnapshotDTO snapshot = lessonService.getVersion(versionId);
         projectOwnershipChecker.requireOwnedProject(snapshot.projectId());
-        return ApiResponse.ok(lessonService.createExport(versionId, req.format()));
+        try {
+            return CompletableFuture.supplyAsync(
+                    () -> ApiResponse.ok(lessonService.createExport(versionId, req.format())), exports);
+        } catch (RejectedExecutionException busy) {
+            throw new BusinessException(ErrorCode.EXPORT_CAPACITY_FULL);
+        }
     }
 
     @GetMapping("/exports/{exportId}/download")

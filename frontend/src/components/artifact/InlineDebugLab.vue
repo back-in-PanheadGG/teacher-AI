@@ -24,7 +24,7 @@
       </div>
 
       <div class="lab-controls dbg-actions">
-        <button v-if="!sessionId" type="button" class="lab-btn lab-primary" :disabled="busy" @click="startDebugSession(true)">
+        <button v-if="!sessionId" type="button" class="lab-btn lab-primary" :disabled="busy || debugStatus === 'UNAVAILABLE'" @click="startDebugSession(true)">
           {{ starting ? '正在启动…' : variant ? '运行此变体' : '运行基准代码' }}
         </button>
         <template v-else>

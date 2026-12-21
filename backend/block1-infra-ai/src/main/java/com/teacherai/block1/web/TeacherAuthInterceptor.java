@@ -2,6 +2,7 @@ package com.teacherai.block1.web;
 
 import com.teacherai.block1.system.InfraProperties;
 import com.teacherai.contract.common.BusinessException;
+import com.teacherai.contract.common.TeacherRequest;
 import com.teacherai.contract.common.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -38,7 +39,7 @@ public class TeacherAuthInterceptor implements HandlerInterceptor {
             teacherId = infraProperties.getDefaultTeacherId();
         }
         TeacherContext.setTeacherId(teacherId.trim());
-        request.setAttribute("teacherai.teacherId", teacherId.trim());
+        request.setAttribute(TeacherRequest.ID, teacherId.trim());
         return true;
     }
 

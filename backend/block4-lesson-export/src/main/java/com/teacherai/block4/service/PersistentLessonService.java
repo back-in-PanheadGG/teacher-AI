@@ -8,8 +8,8 @@ import com.teacherai.contract.common.ProjectOwnershipChecker;
 import com.teacherai.contract.lesson.CodeBlockDTO;
 import com.teacherai.contract.lesson.LessonBlockDTO;
 import com.teacherai.contract.lesson.LessonSnapshotDTO;
-import com.teacherai.contract.model.ChatMessageInput;
-import com.teacherai.contract.model.ChatRequest;
+import java.util.Map;
+import com.teacherai.contract.model.StructuredPrompt;
 import com.teacherai.contract.model.ModelAdapterClient;
 import com.teacherai.contract.task.TaskEventPublisher;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -76,7 +76,7 @@ public class PersistentLessonService extends LessonService {
             db.update("insert into lesson_version(version_id, project_id, version_no, snapshot_json) values (?,?,?,?)",
                     snapshot.versionId(), snapshot.projectId(), snapshot.versionNo(), json.writeValueAsString(snapshot));
         } catch (DuplicateKeyException conflict) {
-            throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+            throw conflict(latest(snapshot.projectId()));
         }
     }
 
@@ -92,10 +92,19 @@ public class PersistentLessonService extends LessonService {
     }
 
     @Override protected String rewrite(LessonSnapshotDTO base, LessonBlockDTO block, String instruction) {
-        String text = model.chat(ChatRequest.of(base.projectId(), "LESSON_PATCH",
-                "仅按教师要求改写当前教学块的 Markdown 正文。只返回完整新正文，保留原有引用。",
-                List.of(new ChatMessageInput("user", block.title() + "\n" + block.markdownContent()
-                        + "\n修改要求：" + instruction))));
+        var blocks = base.blocks();
+        int index = blocks.indexOf(block);
+        var neighbors = java.util.stream.IntStream.of(index - 1, index + 1)
+                .filter(i -> i >= 0 && i < blocks.size())
+                .mapToObj(blocks::get)
+                .map(item -> item.title() + " " + java.util.Objects.toString(item.markdownContent(), ""))
+                .map(summary -> summary.substring(0, Math.min(summary.length(), 300))).toList();
+        var prompt = StructuredPrompt.of(base.projectId(), "LESSON_PATCH",
+                "Rewrite only the supplied block according to the instruction. Preserve citations and language.",
+                json.writeValueAsString(Map.of("block", block, "instruction", instruction, "neighbors", neighbors)),
+                "Return a JSON object with markdownContent containing the complete revised Markdown.");
+        var revised = model.generateStructured(prompt, LessonBlockDTO.class);
+        String text = revised == null ? null : revised.markdownContent();
         if (text == null || text.isBlank()) throw new BusinessException(ErrorCode.MODEL_CALL_FAILED);
         return text;
     }

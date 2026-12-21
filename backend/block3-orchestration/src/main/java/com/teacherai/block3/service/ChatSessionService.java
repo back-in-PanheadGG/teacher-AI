@@ -100,7 +100,7 @@ public class ChatSessionService {
     public SessionMessagesResponse getMessages(String sessionId) {
         reconcileBeforeRead(sessionId);
         SessionBundle bundle = loadBundle(sessionId);
-        return new SessionMessagesResponse(sessionId, bundle.status(), bundle.intent(), bundle.messages());
+        return new SessionMessagesResponse(sessionId, bundle.status(), bundle.intent(), bundle.messages(), bundle.activeTaskId());
     }
 
     public ChatReplyDTO sendMessage(String sessionId, SendMessageRequest request) {
@@ -270,7 +270,10 @@ public class ChatSessionService {
                     .toList();
             return new SessionBundle(
                     session.getProjectId(), session.getStatus(), session.getSummaryText(),
-                    session.getSummarizedUntilMsgId(), readIntent(session.getActiveIntentJson()), messages
+                    session.getSummarizedUntilMsgId(), readIntent(session.getActiveIntentJson()), messages,
+                    session.getStatus() == SessionStatus.GENERATING
+                            ? snapshotRepository.findCurrent(session).map(ChatIntentSnapshotEntity::getTaskId).orElse(null)
+                            : null
             );
         });
         return Objects.requireNonNull(bundle, "会话读取事务不应返回空");
@@ -374,7 +377,7 @@ public class ChatSessionService {
                                  String summaryText,
                                  Long summarizedUntilMsgId,
                                  IntentSnapshotDTO intent,
-                                 List<ChatMessageDTO> messages) {
+                                 List<ChatMessageDTO> messages, String activeTaskId) {
     }
 
     private record StartPlan(String projectId,

@@ -88,6 +88,12 @@ public class MockModelAdapterClient implements ModelAdapterClient {
             );
         } else if (targetType == LessonCandidateDTO.class) {
             result = buildMockLessonCandidate(req);
+        } else if (targetType == LessonBlockDTO.class && req != null && "LESSON_PATCH".equals(req.scene())) {
+            var input = objectMapper.readTree(req.userPrompt());
+            var block = objectMapper.treeToValue(input.path("block"), LessonBlockDTO.class);
+            result = new LessonBlockDTO(block.blockId(), block.blockType(), block.title(),
+                    block.markdownContent() + "\n\n[Mock AI] " + input.path("instruction").asString(),
+                    block.codePayload(), block.citedChunkIds());
         } else if (targetType == LessonBlockDTO.class) {
             result = new LessonBlockDTO(
                     "blk_kp_01",

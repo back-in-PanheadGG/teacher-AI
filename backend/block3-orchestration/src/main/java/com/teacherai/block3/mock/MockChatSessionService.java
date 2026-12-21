@@ -70,7 +70,8 @@ public class MockChatSessionService {
         SessionState state = requireOwnedSession(sessionId);
         synchronized (state) {
             return new SessionMessagesResponse(
-                    state.sessionId, state.status, state.intent, List.copyOf(state.messages)
+                    state.sessionId, state.status, state.intent, List.copyOf(state.messages),
+                    state.status == SessionStatus.GENERATING ? state.taskId : null
             );
         }
     }
@@ -131,6 +132,7 @@ public class MockChatSessionService {
 
         String snapshotId = IdGenerator.prefixed("snap-", 10);
         String taskId = taskEventPublisher.createTask(state.projectId, TaskType.GENERATE, "意图已冻结，开始编排课时");
+        state.taskId = taskId;
         orchestrator.submitGeneration(sessionId, state.projectId, snapshot, taskId, nextStatus -> {
             state.status = nextStatus;
             state.updatedAt = Instant.now();
@@ -241,6 +243,7 @@ public class MockChatSessionService {
         final String sessionId;
         final String projectId;
         volatile SessionStatus status;
+        volatile String taskId;
         volatile IntentSnapshotDTO intent;
         final Instant createdAt;
         volatile Instant updatedAt;

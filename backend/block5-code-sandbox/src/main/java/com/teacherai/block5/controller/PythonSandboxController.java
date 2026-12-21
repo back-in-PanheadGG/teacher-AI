@@ -1,8 +1,10 @@
 package com.teacherai.block5.controller;
 
-import com.teacherai.block5.runtime.PythonWorker;
+import com.teacherai.block5.runtime.DebugRuntimeAdapter;
+import com.teacherai.block5.runtime.PythonRuntimeAdapter;
 import com.teacherai.contract.common.ApiResponse;
 import com.teacherai.contract.common.BusinessException;
+import com.teacherai.contract.common.TeacherRequest;
 import com.teacherai.contract.common.ErrorCode;
 import com.teacherai.contract.common.IdGenerator;
 import com.teacherai.contract.lesson.LessonCodeQueryService;
@@ -51,7 +53,7 @@ public class PythonSandboxController {
 
     @PostMapping
     public ApiResponse<CodeSessionDTO> create(@RequestBody CreateCodeSessionRequest req,
-                                              @RequestAttribute("teacherai.teacherId") String owner) {
+                                              @RequestAttribute(TeacherRequest.ID) String owner) {
         String source = req.customCode();
         String language = req.language();
         if (source == null || source.isBlank()) {
@@ -70,7 +72,7 @@ public class PythonSandboxController {
             Session session = new Session(owner, source);
             sessions.put(session.id, session);
             return ApiResponse.ok(new CodeSessionDTO(session.id, req.versionId(), req.codeBlockId(), "python", source,
-                    List.of("BREAKPOINT", "STEP", "INSPECT_LOCALS", "TIMEOUT_GUARD", "PYTHON"), "READY"));
+                    session.runtime.capabilities(), "READY"));
         } catch (RuntimeException failure) {
             slots.release();
             throw failure;
@@ -79,7 +81,7 @@ public class PythonSandboxController {
 
     @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter events(@PathVariable String id,
-                             @RequestAttribute("teacherai.teacherId") String owner) throws IOException {
+                             @RequestAttribute(TeacherRequest.ID) String owner) throws IOException {
         Session session = require(id, owner);
         synchronized (session) {
             if (session.closed) throw new BusinessException(ErrorCode.CODE_SESSION_NOT_FOUND);
@@ -96,13 +98,13 @@ public class PythonSandboxController {
 
     @PostMapping("/{id}/commands")
     public ApiResponse<DebugCommandAckDTO> command(@PathVariable String id, @RequestBody DebugCommandRequest cmd,
-                                                   @RequestAttribute("teacherai.teacherId") String owner) {
+                                                   @RequestAttribute(TeacherRequest.ID) String owner) {
         return ApiResponse.ok(require(id, owner).execute(cmd));
     }
 
     @DeleteMapping("/{id}")
     public ApiResponse<CloseCodeSessionDTO> close(@PathVariable String id,
-                                                 @RequestAttribute("teacherai.teacherId") String owner) {
+                                                 @RequestAttribute(TeacherRequest.ID) String owner) {
         require(id, owner).dispose();
         return ApiResponse.ok(new CloseCodeSessionDTO(true, true));
     }
@@ -119,55 +121,28 @@ public class PythonSandboxController {
     private final class Session {
         final String id = IdGenerator.prefixed("dbg-", 24);
         final String owner;
-        final String source;
+        final DebugRuntimeAdapter runtime = new PythonRuntimeAdapter(python, json);
         final List<SseEmitter> listeners = new CopyOnWriteArrayList<>();
         volatile long lastUse = System.nanoTime();
-        PythonWorker worker;
         String status = "READY";
-        List<Integer> points = List.of();
         DebugEventDTO last;
         boolean closed;
 
         Session(String owner, String source) {
             this.owner = owner;
-            this.source = source;
-            worker = new PythonWorker(python, json, source);
+            runtime.startSession(id, "python", source, this::publish);
         }
 
         synchronized DebugCommandAckDTO execute(DebugCommandRequest req) {
             if (closed) throw new BusinessException(ErrorCode.CODE_SESSION_NOT_FOUND);
-            if (req.command() == null) throw new BusinessException(ErrorCode.INVALID_DEBUG_COMMAND);
-            switch (req.command()) {
-                case SET_BREAKPOINT -> {
-                    var lines = req.breakpoints();
-                    if (lines != null && (lines.size() > 5000 || lines.stream().anyMatch(n -> n == null || n < 1 || n > 5000)))
-                        throw new BusinessException(ErrorCode.INVALID_DEBUG_COMMAND);
-                    points = lines == null ? List.of() : List.copyOf(lines);
-                }
-                case STOP -> {
-                    stopWorker();
-                    status = "STOPPED";
-                    publish(new DebugEventDTO(id, DebugEventType.COMPLETED, null, Map.of(), "", "已停止"));
-                }
-                case RUN, STEP, CONTINUE -> {
-                    if (req.command() == DebugCommandType.RUN && !"READY".equals(status)) {
-                        stopWorker();
-                        worker = new PythonWorker(python, json, source);
-                    }
-                    if (worker == null || (req.command() == DebugCommandType.CONTINUE && !"PAUSED".equals(status)))
-                        throw new BusinessException(ErrorCode.INVALID_DEBUG_COMMAND);
-                    var reply = worker.exchange(new DebugCommandRequest(req.command(), points));
-                    status = reply.status();
-                    if (!"PAUSED".equals(status)) stopWorker();
-                    publish(new DebugEventDTO(id, DebugEventType.valueOf(status), reply.line(), reply.values(),
-                            reply.output(), reply.message()));
-                }
-            }
+            runtime.executeCommand(id, req);
+            if (req.command() == DebugCommandType.STOP) status = "STOPPED";
             return new DebugCommandAckDTO(true, status);
         }
 
         private void publish(DebugEventDTO event) {
             last = event;
+            status = event.eventType().name();
             for (var listener : listeners) {
                 try {
                     listener.send(SseEmitter.event().name("debug_event").data(event));
@@ -177,15 +152,10 @@ public class PythonSandboxController {
             }
         }
 
-        private void stopWorker() {
-            if (worker != null) worker.close();
-            worker = null;
-        }
-
         synchronized void dispose() {
             if (!sessions.remove(id, this)) return;
             closed = true;
-            stopWorker();
+            runtime.destroySession(id);
             slots.release();
             listeners.forEach(SseEmitter::complete);
             listeners.clear();

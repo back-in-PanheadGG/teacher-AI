@@ -207,7 +207,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ChatDotRound, FolderOpened, Menu, Microphone, Monitor, Position } from '@element-plus/icons-vue'
-import { workspaceState } from '../kernel/workspaceState'
+import { mergeTasks, workspaceState } from '../kernel/workspaceState'
 import { audioApi, chatApi, getTeacherId, taskApi } from '../api/endpoints'
 import { AUDIO_ACCEPT, PIPELINE_STEPS, SESSION_STATUS_META, STARTER_PROMPTS } from '../constants/workspace'
 import { renderMarkdown } from '../utils/markdown'
@@ -312,14 +312,10 @@ async function createSession(projectId, revision, restore) {
             ? ids.filter(id => props.materials.some(item => item.materialId === id))
             : ids)
         }
-        if (saved.taskId && ['GENERATING', 'COMPLETED', 'READY_TO_GENERATE'].includes(history.status)) {
-          const task = await taskApi.get(saved.taskId).catch(() => null)
-          if (revision !== projectRevision) return
-          const latest = props.tasks.find(item => item.taskId === saved.taskId)
-          if (task?.projectId === projectId) {
-            generateTask.value = latest || task
-            if (generating.value) applyTask(generateTask.value)
-          }
+        const taskId = generating.value ? history.activeTaskId : saved.taskId
+        if (taskId && ['GENERATING', 'COMPLETED', 'READY_TO_GENERATE'].includes(history.status)) {
+          if (generating.value) bindTask(taskId)
+          await refreshTask(history.sessionId, taskId, revision)
         }
         void scrollToBottom()
         return
@@ -432,6 +428,7 @@ async function triggerGenerate() {
   if (!sessionId.value || !canGenerate.value || generating.value || sending.value) return
   const id = sessionId.value
   generateTask.value = null
+  workspaceState(getTeacherId(), props.projectId).write({ sessionId: id })
   generating.value = true
   try {
     const result = await chatApi.generate(id)
@@ -446,10 +443,60 @@ async function triggerGenerate() {
     }
     await scrollToBottom()
   } catch (error) {
-    if (sessionId.value === id) generating.value = false
+    if (sessionId.value === id) sessionStatus.value = 'GENERATING'
     console.warn('启动课时编排失败', error)
   }
 }
+
+function bindTask(taskId) {
+  workspaceState(getTeacherId(), props.projectId).write({ sessionId: sessionId.value, taskId })
+  generateTask.value = { taskId, status: 'PENDING', progress: 0 }
+}
+
+async function refreshTask(id, taskId, revision) {
+  const task = await taskApi.get(taskId).catch(() => null)
+  if (revision !== projectRevision || sessionId.value !== id) return
+  const candidates = [generateTask.value, ...props.tasks, task]
+    .filter(item => item?.taskId === taskId && item.projectId === props.projectId)
+  const [latest] = mergeTasks([], candidates, 1)
+  if (!latest) return
+  if (generating.value) applyTask(latest)
+  else if (['FAILED', 'SUCCEEDED'].includes(latest.status)) generateTask.value = latest
+}
+
+// A reload may happen before the generate response reaches session storage.
+watch([sessionId, sessionStatus, generating], ([id, status, active], _, cleanup) => {
+  if (!id || status !== 'GENERATING' || !active) return
+  const revision = projectRevision
+  let cancelled = false
+  let timer
+  async function reconcile() {
+    try {
+      const history = await chatApi.getMessages(id)
+      if (cancelled || !generating.value || revision !== projectRevision) return
+      const taskId = history.activeTaskId || generateTask.value?.taskId
+      if (taskId) {
+        if (generateTask.value?.taskId !== taskId) bindTask(taskId)
+        await refreshTask(id, taskId, revision)
+      }
+      if (cancelled || !generating.value || history.status === 'GENERATING') return
+      generating.value = false
+      generateTask.value = null
+      sessionStatus.value = history.status
+      canGenerate.value = ['READY_TO_GENERATE', 'COMPLETED'].includes(history.status)
+      if (history.status === 'COMPLETED') emit('lesson-generated', {})
+    } catch (error) {
+      console.warn('恢复生成进度失败', error)
+    } finally {
+      if (!cancelled && generating.value) timer = setTimeout(reconcile, 2500)
+    }
+  }
+  timer = setTimeout(reconcile, 2500)
+  cleanup(() => {
+    cancelled = true
+    clearTimeout(timer)
+  })
+})
 
 function formatTime(value) {
   const date = new Date(value)
@@ -483,6 +530,7 @@ function applyTask(event) {
   if (!event || event.projectId !== props.projectId || event.taskType !== 'GENERATE') return
   const repeatedSuccess = generateTask.value?.taskId === event.taskId && generateTask.value?.status === 'SUCCEEDED'
   generateTask.value = event
+  if (['SUCCEEDED', 'FAILED'].includes(event.status)) canGenerate.value = true
 
   if (event.status === 'SUCCEEDED') {
     generating.value = false
