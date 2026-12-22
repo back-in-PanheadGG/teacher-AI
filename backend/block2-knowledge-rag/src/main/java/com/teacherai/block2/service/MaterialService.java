@@ -143,6 +143,39 @@ public class MaterialService {
         return new PageResult<>(items, chunkPage.getTotalElements(), safePage, safeSize);
     }
 
+    /** 失败重试或重新索引：基于已存储原件重建切片与向量索引（解析中返回 40902）。 */
+    public MaterialUploadResponse reindex(String materialId) {
+        KbMaterialEntity material = requireMaterial(materialId);
+        projectOwnershipChecker.requireOwnedProject(material.getProjectId());
+
+        MaterialUploadResponse response = transactionTemplate.execute(status -> {
+            KbMaterialEntity current = materialRepository.findById(materialId)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.MATERIAL_NOT_FOUND, "资料不存在: " + materialId));
+            if (current.getStatus() == MaterialStatus.PARSING) {
+                throw new BusinessException(ErrorCode.MATERIAL_PARSING_LOCKED,
+                        "资料《" + current.getFileName() + "》正在解析中，请稍后再试");
+            }
+            java.nio.file.Path file = storageService.resolve(current.getFilePath());
+            if (!java.nio.file.Files.exists(file)) {
+                throw new BusinessException(ErrorCode.PARSE_FAILED,
+                        "原件文件已不存在，请重新上传资料《" + current.getFileName() + "》");
+            }
+            current.setStatus(MaterialStatus.PENDING);
+            current.setErrorMsg(null);
+            current.setUpdatedAt(Instant.now());
+            materialRepository.save(current);
+            String taskId = taskEventPublisher.createTask(
+                    current.getProjectId(), TaskType.PARSE,
+                    "开始重新解析与向量化《" + current.getFileName() + "》");
+            return new MaterialUploadResponse(current.getMaterialId(), taskId, MaterialStatus.PENDING);
+        });
+        if (response == null) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "重建索引任务提交失败");
+        }
+        parseWorker.submit(response.materialId(), response.taskId());
+        return response;
+    }
+
     /** 删除资料：事务内校验非 PARSING 后删表，提交后同步清理原件与内存索引。 */
     public boolean deleteMaterial(String materialId) {
         KbMaterialEntity material = requireMaterial(materialId);

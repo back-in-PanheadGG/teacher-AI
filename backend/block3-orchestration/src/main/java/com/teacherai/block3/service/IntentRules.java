@@ -69,6 +69,7 @@ public final class IntentRules {
         String priorKnowledge = firstNonBlank(incoming.priorKnowledge(), base.priorKnowledge());
         String painPoint = firstNonBlank(incoming.painPoint(), base.painPoint());
         String expectedOutcome = firstNonBlank(incoming.expectedOutcome(), base.expectedOutcome());
+        Boolean needExercise = incoming.needExercise() != null ? incoming.needExercise() : base.needExercise();
 
         return withMissingFields(new IntentSnapshotDTO(
                 trimToNull(topic),
@@ -80,7 +81,8 @@ public final class IntentRules {
                 List.of(),
                 trimToNull(priorKnowledge),
                 trimToNull(painPoint),
-                trimToNull(expectedOutcome)
+                trimToNull(expectedOutcome),
+                needExercise
         ));
     }
 
@@ -123,16 +125,17 @@ public final class IntentRules {
         String expectedOutcome = override.expectedOutcome() != null
                 ? trimToNull(override.expectedOutcome()) : base.expectedOutcome();
         boolean needCodeDemo = needCodeDemoSpecified ? override.needCodeDemo() : base.needCodeDemo();
+        Boolean needExercise = override.needExercise() != null ? override.needExercise() : base.needExercise();
 
         return withMissingFields(new IntentSnapshotDTO(
                 topic, targetAudience, duration, keyPoints, materials, needCodeDemo, List.of(),
-                priorKnowledge, painPoint, expectedOutcome
+                priorKnowledge, painPoint, expectedOutcome, needExercise
         ));
     }
 
     public static IntentSnapshotDTO withMissingFields(IntentSnapshotDTO intent) {
         IntentSnapshotDTO source = intent == null ? new IntentSnapshotDTO(
-                null, null, null, null, null, false, null, null, null, null
+                null, null, null, null, null, false, null, null, null, null, null
         ) : intent;
         return new IntentSnapshotDTO(
                 trimToNull(source.topic()),
@@ -144,7 +147,8 @@ public final class IntentRules {
                 computeMissingFields(source),
                 trimToNull(source.priorKnowledge()),
                 trimToNull(source.painPoint()),
-                trimToNull(source.expectedOutcome())
+                trimToNull(source.expectedOutcome()),
+                source.needExercise()
         );
     }
 

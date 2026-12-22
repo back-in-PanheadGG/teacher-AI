@@ -121,11 +121,26 @@ public class MaterialParseWorker {
                             + properties.getChunkMaxChars() + " 字 / 重叠 "
                             + properties.getChunkOverlapChars() + " 字），开始批量向量化", null);
 
-            int chunkCount = vectorIndexService.buildAndIndex(drafts, material, percent -> {
-                int overall = PROGRESS_CHUNK_DONE
-                        + (int) Math.round(percent * (PROGRESS_EMBED_DONE - PROGRESS_CHUNK_DONE) / 100.0);
-                publish(taskId, overall, TaskStatus.RUNNING, "批量向量化进度 " + percent + "%", null);
-            });
+            int chunkCount;
+            boolean degradedKeywordOnly = false;
+            String degradedReason = null;
+            try {
+                chunkCount = vectorIndexService.buildAndIndex(drafts, material, percent -> {
+                    int overall = PROGRESS_CHUNK_DONE
+                            + (int) Math.round(percent * (PROGRESS_EMBED_DONE - PROGRESS_CHUNK_DONE) / 100.0);
+                    publish(taskId, overall, TaskStatus.RUNNING, "批量向量化进度 " + percent + "%", null);
+                });
+            } catch (Exception embedEx) {
+                if (!properties.isKeywordFallbackOnEmbedError()) {
+                    throw embedEx;
+                }
+                degradedKeywordOnly = true;
+                degradedReason = describe(embedEx);
+                log.warn("向量服务不可用，按配置降级为关键词索引 materialId={}: {}", materialId, degradedReason);
+                publish(taskId, PROGRESS_EMBED_DONE, TaskStatus.RUNNING,
+                        "向量服务不可用，已显式降级为关键词索引模式", Map.of("degradedMode", "KEYWORD_ONLY"));
+                chunkCount = vectorIndexService.buildKeywordOnlyIndex(drafts, material);
+            }
             progress = PROGRESS_EMBED_DONE;
 
             // 解析途中资料若已被并发删除，立即清理孤儿切片
@@ -136,7 +151,9 @@ public class MaterialParseWorker {
                 return;
             }
 
-            updateStatus(materialId, MaterialStatus.READY, null, chunkCount);
+            updateStatus(materialId, MaterialStatus.READY,
+                    degradedKeywordOnly ? TextNormalizer.truncate("已降级为关键词索引（向量服务不可用：" + degradedReason + "）", 1000) : null,
+                    chunkCount);
 
             long elapsedSeconds = (System.currentTimeMillis() - startedAt) / 1000;
             if (elapsedSeconds > properties.getSlowParseWarnSeconds()) {
@@ -148,9 +165,16 @@ public class MaterialParseWorker {
             payload.put("chunkCount", chunkCount);
             payload.put("status", MaterialStatus.READY.name());
             payload.put("elapsedSeconds", elapsedSeconds);
-            publish(taskId, 100, TaskStatus.SUCCEEDED,
-                    "《" + fileName + "》解析完成，共建立 " + chunkCount + " 条带定位证据切片", payload);
-            log.info("资料解析完成 materialId={}, 切片={}, 耗时={}ms", materialId, chunkCount, System.currentTimeMillis() - startedAt);
+            if (degradedKeywordOnly) {
+                payload.put("degradedMode", "KEYWORD_ONLY");
+                payload.put("warning", degradedReason);
+            }
+            String doneMsg = degradedKeywordOnly
+                    ? "《" + fileName + "》已建立 " + chunkCount + " 条切片（向量服务不可用，当前为关键词检索降级模式）"
+                    : "《" + fileName + "》解析完成，共建立 " + chunkCount + " 条带定位证据切片";
+            publish(taskId, 100, TaskStatus.SUCCEEDED, doneMsg, payload);
+            log.info("资料解析完成 materialId={}, 切片={}, 降级关键词={}, 耗时={}ms",
+                    materialId, chunkCount, degradedKeywordOnly, System.currentTimeMillis() - startedAt);
         } catch (Exception ex) {
             failGracefully(materialId, taskId, progress, describe(ex));
         }

@@ -1,4 +1,4 @@
-LessonCandidateDTO 的 JSON 结构：
+LessonCandidateDTO 的 JSON 结构（必须为单个顶层 JSON 对象，严禁输出数组）：
 {
   "title": "string，非空课时标题",
   "learningObjectives": ["string，至少 2 条"],
@@ -12,17 +12,17 @@ LessonCandidateDTO 的 JSON 结构：
       "markdownContent": "string，CODE 块可为空，其余块必须非空",
       "citedChunkIds": ["string，只能使用本次 evidence 中真实存在的 chunkId；无证据时必须为 []"],
       "sectionLabel": "string | null，可选，如 03 / 断点实验",
-      "calloutType": "string | null，可选，如 TIP / NOTE",
+      "calloutType": "string | null，可选，如 TIP / NOTE / GOTCHA",
       "codePayload": {
-        "language": "string，如 python",
-        "sourceCode": "string，完整源码",
-        "suggestedBreakpoints": ["integer，1 起始且不超过源码行数的行号"],
+        "language": "string，仅 CODE 块提供，如 python",
+        "sourceCode": "string，完整可运行的受限沙箱 Python 源码（禁止 import/open/eval/exec/input/装饰器）",
+        "suggestedBreakpoints": ["integer，1 起始且指向源码有效可执行行的行号"],
         "variants": [
           {
             "variantId": "string",
             "label": "string",
             "changedSummary": "string",
-            "sourceCode": "string",
+            "sourceCode": "string，同样须满足沙箱规则",
             "modifiedLines": ["integer，1 起始且不超过变体源码行数的行号"],
             "expectedDiffNote": "string"
           }
@@ -42,4 +42,7 @@ LessonCandidateDTO 的 JSON 结构：
     }
   ]
 }
-说明：只有 CODE 块需要 codePayload，只有 EXERCISE 块需要 exercisePayload；其他块的这两个字段以及 sectionLabel、calloutType、terms 可省略或为 null。不要省略 blockId、blockType、title、markdownContent、citedChunkIds。
+说明：
+1. 当 intent.needCodeDemo=false 时，严禁生成 CODE 块，且任何块都不允许出现 codePayload（必须省略或为 null）。
+2. 只有 CODE 块允许携带 codePayload，只有 EXERCISE 块需要携带 exercisePayload；其他块的这两个字段以及 sectionLabel、calloutType、terms 可省略或为 null。
+3. 不要省略 blockId、blockType、title、markdownContent、citedChunkIds。

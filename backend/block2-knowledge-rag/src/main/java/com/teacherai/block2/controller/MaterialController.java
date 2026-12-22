@@ -77,6 +77,14 @@ public class MaterialController {
     }
 
     /**
+     * 失败重试 / 重新索引：基于已落盘原件重新切片并生成与当前向量模型一致的索引。
+     */
+    @PostMapping("/materials/{materialId}/reindex")
+    public ApiResponse<MaterialUploadResponse> reindexMaterial(@PathVariable String materialId) {
+        return ApiResponse.ok(materialService.reindex(materialId));
+    }
+
+    /**
      * 删除资料：同步清理原件文件 + kb_material + kb_chunk + 内存索引；解析中返回 40902。
      */
     @DeleteMapping("/materials/{materialId}")

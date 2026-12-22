@@ -75,23 +75,45 @@ public class KnowledgeRetrievalServiceImpl implements KnowledgeRetrievalService 
             }
         }
 
-        // ② 查询向量化
-        float[] queryVector = vectorIndexService.embedQuery(queryText);
+        // ② 查询向量化（当外部向量服务不可用时，显式降级为可识别的关键词检索）
+        float[] queryVector = null;
+        boolean keywordFallback = false;
+        try {
+            queryVector = vectorIndexService.embedQuery(queryText);
+        } catch (RuntimeException ex) {
+            keywordFallback = true;
+            log.warn("[RAG_DEGRADED_KEYWORD_FALLBACK] 查询向量化失败，已降级为关键词检索 projectId={}: {}",
+                    projectId, ex.getMessage());
+        }
         Set<String> terms = QueryTerms.extract(queryText);
         double vectorWeight = clampWeight(properties.getVectorWeight());
         double keywordWeight = 1.0 - vectorWeight;
         double threshold = properties.getSimilarityThreshold();
 
-        // ③ 混合打分
+        // ③ 混合打分（兼容旧索引维度不匹配与关键词降级切片）
         List<Scored> scored = new ArrayList<>();
+        int incompatibleDimensionCount = 0;
         for (VectorIndexService.IndexedChunk chunk : vectorIndexService.candidates(projectId, allowedMaterialIds)) {
-            double cosine = vectorIndexService.cosineSimilarity(queryVector, chunk.vector());
             double keyword = QueryTerms.hitRatio(terms, chunk.content());
-            double score = vectorWeight * cosine + keywordWeight * keyword;
+            double cosine = 0.0;
+            double score;
+            if (keywordFallback || chunk.vector() == null || chunk.vector().length == 0) {
+                score = keyword;
+            } else if (!vectorIndexService.isDimensionCompatible(queryVector, chunk.vector())) {
+                incompatibleDimensionCount++;
+                score = keyword;
+            } else {
+                cosine = vectorIndexService.cosineSimilarity(queryVector, chunk.vector());
+                score = vectorWeight * cosine + keywordWeight * keyword;
+            }
             if (score < threshold) {
                 continue;
             }
             scored.add(new Scored(chunk, score, cosine, keyword));
+        }
+        if (incompatibleDimensionCount > 0) {
+            log.warn("[RAG_INDEX_DIMENSION_MISMATCH] projectId={} 检测到 {} 条切片向量维度与当前查询向量({})不兼容，已按关键词通道兜底；建议对旧资料执行重新索引",
+                    projectId, incompatibleDimensionCount, queryVector == null ? 0 : queryVector.length);
         }
 
         // ④ 排序（分数倒序；同分时按切片顺序，保证结果稳定可复现）+ Top-K

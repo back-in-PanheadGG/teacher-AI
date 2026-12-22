@@ -91,21 +91,72 @@ public class PersistentLessonService extends LessonService {
                 id).stream().findFirst().orElse(null);
     }
 
+    record BlockRewriteOutput(String markdownContent, String suggestedTitle, String consistencyNote) {
+    }
+
     @Override protected String rewrite(LessonSnapshotDTO base, LessonBlockDTO block, String instruction) {
+        return rewriteBlock(base, block, instruction).markdownContent();
+    }
+
+    @Override protected RewriteResult rewriteBlock(LessonSnapshotDTO base, LessonBlockDTO block, String instruction) {
         var blocks = base.blocks();
         int index = blocks.indexOf(block);
         var neighbors = java.util.stream.IntStream.of(index - 1, index + 1)
                 .filter(i -> i >= 0 && i < blocks.size())
                 .mapToObj(blocks::get)
-                .map(item -> item.title() + " " + java.util.Objects.toString(item.markdownContent(), ""))
-                .map(summary -> summary.substring(0, Math.min(summary.length(), 300))).toList();
-        var prompt = StructuredPrompt.of(base.projectId(), "LESSON_PATCH",
-                "Rewrite only the supplied block according to the instruction. Preserve citations and language.",
-                json.writeValueAsString(Map.of("block", block, "instruction", instruction, "neighbors", neighbors)),
-                "Return a JSON object with markdownContent containing the complete revised Markdown.");
-        var revised = model.generateStructured(prompt, LessonBlockDTO.class);
+                .map(item -> Map.of(
+                        "blockId", java.util.Objects.toString(item.blockId(), ""),
+                        "blockType", String.valueOf(item.blockType()),
+                        "title", java.util.Objects.toString(item.title(), ""),
+                        "summary", abbreviate(item.markdownContent(), 360)
+                ))
+                .toList();
+        var outline = blocks.stream()
+                .map(item -> java.util.Objects.toString(item.blockId(), "") + " (" + item.blockType() + "): "
+                        + java.util.Objects.toString(item.title(), ""))
+                .toList();
+        var payload = new java.util.LinkedHashMap<String, Object>();
+        payload.put("lessonTitle", java.util.Objects.toString(base.title(), ""));
+        payload.put("learningObjectives", base.learningObjectives() == null ? List.of() : base.learningObjectives());
+        payload.put("lessonOutline", outline);
+        payload.put("currentBlockTitle", java.util.Objects.toString(block.title(), ""));
+        payload.put("block", block);
+        payload.put("instruction", instruction);
+        payload.put("neighbors", neighbors);
+
+        String sysPrompt = """
+                你是教师 AI 互动备课系统的局部修订专家。请只改写目标 block，严禁修改其他块或编造未提供的引用。
+                必须遵守：
+                1. 按 instruction 完整改写目标块的 markdownContent，保留原有语言风格与合法引用语义。
+                2. 检查目标块原标题 currentBlockTitle 是否与改写后的新案例/正文存在不一致（例如原标题仍写旧案例名称而正文已改为新案例）：
+                   - 若确实不一致，在 suggestedTitle 中给出与新正文一致的简明块标题；
+                   - 若原标题依然贴合，suggestedTitle 返回 null。
+                3. 检查本次局部改写是否与整课标题 lessonTitle、学习目标 learningObjectives 或相邻块/代码/练习存在潜在冲突：
+                   - 若存在需要教师复核的跨块一致性点，在 consistencyNote 中用一句话提醒教师核对（不要擅自改动其他块）；
+                   - 若无明显冲突，consistencyNote 返回 null。
+                """;
+        String schemaHint = """
+                只返回一个顶层 JSON 对象：
+                {
+                  "markdownContent": "string，改写后的完整 Markdown 正文（必填非空）",
+                  "suggestedTitle": "string | null，仅当目标块原标题与新正文不一致时返回建议的新块标题，否则 null",
+                  "consistencyNote": "string | null，跨块/整课一致性复核提示，无冲突时返回 null"
+                }
+                """;
+        var prompt = StructuredPrompt.of(base.projectId(), "LESSON_PATCH", sysPrompt,
+                json.writeValueAsString(payload), schemaHint);
+        BlockRewriteOutput revised = model.generateStructured(prompt, BlockRewriteOutput.class);
         String text = revised == null ? null : revised.markdownContent();
-        if (text == null || text.isBlank()) throw new BusinessException(ErrorCode.MODEL_CALL_FAILED);
-        return text;
+        if (text == null || text.isBlank()) {
+            throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "局部改写未返回有效正文");
+        }
+        return new RewriteResult(text, revised.suggestedTitle(), revised.consistencyNote());
+    }
+
+    private static String abbreviate(String text, int maxLen) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= maxLen ? text : text.substring(0, maxLen) + "...";
     }
 }

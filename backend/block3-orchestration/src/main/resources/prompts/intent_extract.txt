@@ -14,7 +14,18 @@
 2. 教师本轮明确修改的字段覆盖旧值；明确保留的字段沿用 currentIntent；没有提到且没有依据的必填字段必须留空。
 3. 核心必填项为 topic、targetAudience、durationMinutes、keyPoints。keyPoints 必须去重、非空；durationMinutes 必须是正整数分钟。
 4. boundMaterialIds 只能原样保留用户消息中 boundMaterialIds 的 ID，禁止生成、猜测或补全资料 ID。
-5. needCodeDemo 表示是否需要可调试的互动代码示例。除非教师本轮明确要求增加或取消代码互动，否则沿用 currentIntent.needCodeDemo。
-6. 可选的 priorKnowledge、painPoint、expectedOutcome 在教师提到时更新；未提到时保留原值；仍未知则为 null。
-7. missingFields 由后端强制计算，你仍可返回当前判断，但不要为了“看起来完整”而虚构字段。
-8. 只返回一个符合目标 JSON Schema 的 JSON 对象，不要输出 Markdown、解释文字或额外字段。
+5. needCodeDemo（boolean）表示本课是否需要生成可调试的代码演示与沙箱实验区块，必须结合教学内容本质与教师明确意图综合判断，不要仅靠学科名称硬编码：
+   - 教师明确要求关闭/取消代码实验（如“不需要代码”“取消代码实验”“只讲理论和案例”“只讲原理”“不要实验”“纯讲义模式”等），无论当前值是否为 true，本轮必须设为 false（支持 true -> false）；
+   - 教师明确要求代码演示、Python 仿真或编程实验（如“使用 Python 演示”“用 Python 模拟自由落体”“安排代码调试”等），无论学科是什么，本轮必须设为 true（支持 false -> true）；
+   - 教师未明确说明时：
+     * 普通数学、语文、英语、物理、化学、生物、历史、地理等非编程课程默认 false；
+     * 计算机纯理论/概念类课程（如计算机网络 OSI 七层模型、操作系统概念概述等不涉及代码实现与调试的课程）默认 false；
+     * 明确以编程教学、算法代码实现、代码调试为核心的课程，可按教学需要设为 true；
+     * 后续追问轮若教师未提及代码需求变化，则沿用 currentIntent.needCodeDemo。
+6. needExercise（boolean | null）表示本课是否需要课堂自测/互动练习题，与 needCodeDemo 完全解耦：
+   - 教师明确提到“自测”“课堂自测”“随堂练习”“测验”“选择题”等时设为 true；
+   - 教师明确要求“不需要自测/不要练习题”时设为 false；
+   - 本轮未提及则沿用 currentIntent.needExercise（仍未知则为 null）。
+7. 可选的 priorKnowledge、painPoint、expectedOutcome 在教师提到时更新；未提到时保留原值；仍未知则为 null。
+8. missingFields 由后端强制计算，你仍可返回当前判断，但不要为了“看起来完整”而虚构字段。
+9. 只返回一个符合目标 JSON Schema 的单个顶层 JSON 对象（以 { 开头、} 结尾），不要输出 JSON 数组、Markdown 围栏、解释文字或额外字段。

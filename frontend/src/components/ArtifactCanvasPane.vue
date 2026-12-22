@@ -32,15 +32,17 @@
         :selected-version-id="selectedVersionId"
         :current-version-no="currentVersionNo"
         :snapshot="snapshot"
+        :snapshot-error="snapshotError"
         :loading-versions="loadingVersions"
         :loading-snapshot="loadingSnapshot"
         @select-version="loadSnapshot"
+        @retry-snapshot="retryFailedSnapshot"
         @refresh-versions="refreshVersions"
         @version-patched="refreshVersions"
         @jump-to-sandbox="jumpToSandbox"
       />
     </div>
-    <div v-show="mode === 'sandbox'" :id="`${tabId}-panel-sandbox`" class="pane-body"
+    <div v-if="hasRunnableCode" v-show="mode === 'sandbox'" :id="`${tabId}-panel-sandbox`" class="pane-body"
       role="tabpanel" :aria-labelledby="`${tabId}-sandbox`">
       <CodeSandboxView
         :project-id="projectId"
@@ -57,9 +59,10 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { lessonApi } from '../api/endpoints'
 import { useRevisionGuard } from '../composables/useRevisionGuard'
+import { resolveArtifactTabs, runnableCodeBlocks } from '../kernel/lessonKernel'
 import LessonCanvasView from './artifact/LessonCanvasView.vue'
 import CodeSandboxView from './artifact/CodeSandboxView.vue'
 const KnowledgeBaseView = defineAsyncComponent(() => import('./artifact/KnowledgeBaseView.vue'))
@@ -80,6 +83,7 @@ const tabId = useId()
 const versions = ref([])
 const selectedVersionId = ref('')
 const snapshot = ref(null)
+const snapshotError = ref(null)
 const loadingVersions = ref(false)
 const loadingSnapshot = ref(false)
 const selectedCodeBlockId = ref('')
@@ -88,14 +92,13 @@ const snapshotGuard = useRevisionGuard()
 
 const currentVersionNo = computed(() => snapshot.value?.versionNo ??
   versions.value.find((version) => version.versionId === selectedVersionId.value)?.versionNo)
-const codeBlocks = computed(() =>
-  (snapshot.value?.blocks || []).filter((b) => b.blockType === 'CODE' && b.codePayload?.sourceCode),
-)
-const tabs = computed(() => [
-  { key: 'canvas', label: '教案画布', badge: currentVersionNo.value == null ? null : `v${currentVersionNo.value}` },
-  { key: 'sandbox', label: '代码沙箱', badge: codeBlocks.value.length },
-  { key: 'knowledge', label: '知识库切片', badge: props.materials.length },
-])
+const codeBlocks = computed(() => runnableCodeBlocks(snapshot.value))
+const hasRunnableCode = computed(() => codeBlocks.value.length > 0)
+const tabs = computed(() => resolveArtifactTabs({
+  versionNo: currentVersionNo.value,
+  codeBlockCount: codeBlocks.value.length,
+  materialCount: props.materials.length,
+}))
 
 function switchTab(event) {
   if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
@@ -116,9 +119,20 @@ async function refreshVersions(preferVersionId = '') {
     const list = await lessonApi.listVersions(projectId)
     if (!versionsGuard.isCurrent(request) || projectId !== props.projectId) return
     versions.value = list || []
-    const target = versions.value.find((version) => version.versionId === preferVersionId) || versions.value[0]
+    snapshotError.value = null
+    const target = versions.value.find((version) => version.versionId === preferVersionId)
+      || versions.value.find((version) => version.versionId === selectedVersionId.value)
+      || versions.value[0]
     await loadSnapshot(target?.versionId || '')
   } catch (error) {
+    if (versionsGuard.isCurrent(request) && projectId === props.projectId) {
+      snapshotError.value = {
+        versionId: preferVersionId || selectedVersionId.value || '',
+        message: error?.userMessage || error?.message || '加载版本列表失败，请检查网络后重试。',
+        category: error?.errorCategory || 'NETWORK',
+        isVersionList: true,
+      }
+    }
     console.warn('刷新课时版本失败', error)
   } finally {
     if (versionsGuard.isCurrent(request)) loadingVersions.value = false
@@ -128,24 +142,77 @@ async function refreshVersions(preferVersionId = '') {
 async function loadSnapshot(versionId) {
   const request = snapshotGuard.next()
   const projectId = props.projectId
-  if (selectedVersionId.value !== versionId || !versionId) snapshot.value = null
-  selectedVersionId.value = versionId
-  loadingSnapshot.value = Boolean(versionId)
-  if (!versionId) return
+  if (!versionId) {
+    selectedVersionId.value = ''
+    snapshot.value = null
+    snapshotError.value = null
+    loadingSnapshot.value = false
+    return
+  }
+
+  // 同项目切换版本时保留已成功加载的画布与选择器状态，直到新版本加载成功后再原子切换；
+  // 若网络断开或加载失败，画布与选择器保持一致，不清空当前有效内容。
+  const hasLoadedSameProject = snapshot.value && snapshot.value.projectId === projectId
+  if (!hasLoadedSameProject) {
+    selectedVersionId.value = versionId
+    snapshot.value = null
+  }
+  snapshotError.value = null
+  loadingSnapshot.value = true
   try {
     const data = await lessonApi.getVersion(versionId)
-    if (snapshotGuard.isCurrent(request) && projectId === props.projectId) snapshot.value = data
+    if (snapshotGuard.isCurrent(request) && projectId === props.projectId) {
+      selectedVersionId.value = versionId
+      snapshot.value = data
+      snapshotError.value = null
+    }
   } catch (error) {
+    if (snapshotGuard.isCurrent(request) && projectId === props.projectId) {
+      snapshotError.value = {
+        versionId,
+        message: error?.userMessage || error?.message || '课时快照加载失败，请重试。',
+        category: error?.errorCategory || 'NETWORK',
+        isVersionList: false,
+      }
+    }
     console.warn('加载课时快照失败', error)
   } finally {
     if (snapshotGuard.isCurrent(request)) loadingSnapshot.value = false
   }
 }
 
+function retryFailedSnapshot() {
+  const err = snapshotError.value
+  if (!err) {
+    void refreshVersions(selectedVersionId.value)
+    return
+  }
+  if (err.isVersionList || !err.versionId) {
+    void refreshVersions(err.versionId)
+  } else {
+    void loadSnapshot(err.versionId)
+  }
+}
+
 function jumpToSandbox(blockId) {
+  if (!hasRunnableCode.value) return
   selectedCodeBlockId.value = blockId
   emit('update:mode', 'sandbox')
 }
+
+function handleOnline() {
+  if (snapshotError.value && ['OFFLINE', 'NETWORK', 'TIMEOUT'].includes(snapshotError.value.category)) {
+    retryFailedSnapshot()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('online', handleOnline)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('online', handleOnline)
+})
 
 watch(() => props.projectId, () => {
   versionsGuard.invalidate()
@@ -154,14 +221,27 @@ watch(() => props.projectId, () => {
   selectedVersionId.value = ''
   selectedCodeBlockId.value = ''
   snapshot.value = null
+  snapshotError.value = null
   loadingVersions.value = false
   loadingSnapshot.value = false
+  if (props.mode === 'sandbox') {
+    emit('update:mode', 'canvas')
+  }
   refreshVersions()
 }, { immediate: true })
 
 watch(codeBlocks, (list) => {
   if (!list.some((block) => block.blockId === selectedCodeBlockId.value)) {
     selectedCodeBlockId.value = list[0]?.blockId || ''
+  }
+  if (!list.length && props.mode === 'sandbox') {
+    emit('update:mode', 'canvas')
+  }
+})
+
+watch(() => props.mode, (mode) => {
+  if (mode === 'sandbox' && !hasRunnableCode.value) {
+    emit('update:mode', 'canvas')
   }
 })
 

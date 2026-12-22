@@ -2,6 +2,7 @@ package com.teacherai.block1.ai;
 
 import com.teacherai.contract.common.BusinessException;
 import com.teacherai.contract.common.ErrorCode;
+import com.teacherai.contract.lesson.LessonCandidateDTO;
 import com.teacherai.contract.model.ChatMessageInput;
 import com.teacherai.contract.model.ChatRequest;
 import com.teacherai.contract.model.FrameSummaryDTO;
@@ -11,6 +12,7 @@ import com.teacherai.contract.model.TranscriptResultDTO;
 import com.teacherai.contract.model.TranscriptSegmentDTO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.HttpHeaders;
@@ -22,18 +24,22 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -41,8 +47,9 @@ import java.util.function.Supplier;
  * 统一 OpenAI 兼容协议大模型与语音转写适配器（支持 DeepSeek / 通义千问 / 智谱 / OpenAI）。
  * 当 {@code app.ai.mock=false} 时激活。
  *
- * <p>采用模板方法 {@link #executeAudited} 统一收口 API Key 校验、耗时计量、审计入库与异常转换；
- * 采用 {@link #executeWithRetry} 针对 429/5xx 与网络超时执行指数退避重试。</p>
+ * <p>聊天模型与 Embedding 模型采用独立客户端、独立地址、独立凭证与独立配置：
+ * 当未单独配置外部 Embedding 服务地址且处于 {@code auto} 模式时，自动使用确定性本地双语 N-gram 向量引擎
+ * {@link LocalTextEmbeddingEngine}，避免向不支持 {@code /embeddings} 的聊天供应商（如 DeepSeek）误发请求。</p>
  */
 @Service
 @ConditionalOnProperty(name = "app.ai.mock", havingValue = "false")
@@ -56,15 +63,31 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     private final AiProperties aiProperties;
     private final ModelLogService modelLogService;
     private final ObjectMapper objectMapper;
-    private final RestClient restClient;
+    private final RestClient chatRestClient;
+    private final RestClient embeddingRestClient;
+    private final LocalTextEmbeddingEngine localEmbeddingEngine;
 
+    @Autowired
     public OpenAiCompatibleModelAdapterClient(AiProperties aiProperties,
                                               ModelLogService modelLogService,
                                               ObjectMapper objectMapper) {
+        this(aiProperties, modelLogService, objectMapper, buildChatClient(aiProperties), buildEmbeddingClient(aiProperties));
+    }
+
+    OpenAiCompatibleModelAdapterClient(AiProperties aiProperties,
+                                       ModelLogService modelLogService,
+                                       ObjectMapper objectMapper,
+                                       RestClient chatRestClient,
+                                       RestClient embeddingRestClient) {
         this.aiProperties = aiProperties;
         this.modelLogService = modelLogService;
         this.objectMapper = objectMapper;
+        this.chatRestClient = chatRestClient;
+        this.embeddingRestClient = embeddingRestClient;
+        this.localEmbeddingEngine = new LocalTextEmbeddingEngine(aiProperties.getEmbedding().getLocalDimension());
+    }
 
+    private static RestClient buildChatClient(AiProperties aiProperties) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofMillis(aiProperties.getConnectTimeoutMs()));
         factory.setReadTimeout(Duration.ofMillis(aiProperties.getReadTimeoutMs()));
@@ -72,7 +95,23 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         String baseUrl = aiProperties.getBaseUrl() == null
                 ? "https://api.openai.com/v1"
                 : aiProperties.getBaseUrl().replaceAll("/+$", "");
-        this.restClient = RestClient.builder()
+        return RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(factory)
+                .build();
+    }
+
+    private static RestClient buildEmbeddingClient(AiProperties aiProperties) {
+        AiProperties.EmbeddingProperties emb = aiProperties.getEmbedding();
+        if (emb == null || emb.getBaseUrl() == null || emb.getBaseUrl().isBlank()) {
+            return null;
+        }
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofMillis(emb.getConnectTimeoutMs()));
+        factory.setReadTimeout(Duration.ofMillis(emb.getReadTimeoutMs()));
+
+        String baseUrl = emb.getBaseUrl().trim().replaceAll("/+$", "");
+        return RestClient.builder()
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
                 .build();
@@ -80,81 +119,98 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
 
     @Override
     public String chat(ChatRequest req) {
-        String model = (req.model() != null && !req.model().isBlank()) ? req.model() : aiProperties.getChatModel();
-        String scene = req.scene() == null ? "CHAT" : req.scene();
-
-        List<Map<String, Object>> messages = new ArrayList<>();
-        if (req.systemPrompt() != null && !req.systemPrompt().isBlank()) {
-            messages.add(Map.of("role", "system", "content", req.systemPrompt()));
-        }
-        if (req.messages() != null) {
-            for (ChatMessageInput m : req.messages()) {
-                messages.add(Map.of("role", m.role(), "content", m.content()));
-            }
-        }
-
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", model);
-        body.put("messages", messages);
-        body.put("temperature", req.temperature() != null ? req.temperature() : 0.3);
-        if (req.maxTokens() != null) {
-            body.put("max_tokens", req.maxTokens());
-        }
-
-        return executeAudited(req.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED, "大模型对话调用失败", () -> {
-            String raw = postJson("/chat/completions", body);
-            JsonNode root = objectMapper.readTree(raw);
-            String content = root.path("choices").path(0).path("message").path("content").asString("");
-            int promptTokens = root.path("usage").path("prompt_tokens").asInt(estimateTokens(messages.toString()));
-            return new AuditedResult<>(content, promptTokens);
-        });
+        return invokeChatCompletion(req, false).content();
     }
 
     @Override
     public <T> T generateStructured(StructuredPrompt req, Class<T> targetType) {
         String model = (req.model() != null && !req.model().isBlank()) ? req.model() : aiProperties.getChatModel();
         String scene = req.scene() == null ? "STRUCTURED" : req.scene();
+        boolean expectObject = expectsJsonObject(targetType);
+        int maxTokens = resolveStructuredMaxTokens(scene);
+        int totalAttempts = 1 + aiProperties.getStructuredMaxRetries();
 
         StringBuilder sysPrompt = new StringBuilder();
         if (req.systemPrompt() != null && !req.systemPrompt().isBlank()) {
             sysPrompt.append(req.systemPrompt()).append("\n\n");
         }
-        sysPrompt.append("【强制结构化输出约束】请只输出严格合法的 JSON，不要包含 Markdown 代码块标记或任何多余解释。");
+        if (expectObject) {
+            sysPrompt.append("【强制结构化输出约束】请只输出一个严格合法的顶层 JSON 对象（以 { 开头、以 } 结尾），严禁输出顶层 JSON 数组、Markdown 代码块围栏或任何多余解释。");
+        } else {
+            sysPrompt.append("【强制结构化输出约束】请只输出严格合法的 JSON，不要包含 Markdown 代码块标记或任何多余解释。");
+        }
         if (req.jsonSchemaHint() != null && !req.jsonSchemaHint().isBlank()) {
             sysPrompt.append("\n目标 JSON Schema / 字段说明：\n").append(req.jsonSchemaHint());
         }
 
-        String userPrompt = req.userPrompt() == null ? "" : req.userPrompt();
-        Exception lastParseError = null;
-        String lastRawOutput = null;
+        String baseUserPrompt = req.userPrompt() == null ? "" : req.userPrompt();
+        FailureDiagnosis lastFailure = null;
+        boolean allowJsonMode = expectObject && aiProperties.isUseJsonObjectResponseFormat();
 
-        // 首次调用 + 反序列化失败自动定向重试 1 次
-        for (int attempt = 1; attempt <= 2; attempt++) {
-            String currentUserPrompt = userPrompt;
-            if (attempt == 2 && lastParseError != null) {
-                currentUserPrompt = userPrompt + "\n\n【上一次输出解析失败，请修正为合法 JSON】\n错误信息："
-                        + lastParseError.getMessage() + "\n上一次输出：" + lastRawOutput;
-            }
+        for (int attempt = 1; attempt <= totalAttempts; attempt++) {
+            String currentUserPrompt = buildAttemptUserPrompt(baseUserPrompt, attempt, lastFailure, expectObject);
+            String attemptScene = attempt == 1 ? scene : scene + "_RETRY_" + (attempt - 1);
             ChatRequest chatReq = new ChatRequest(
                     req.projectId(),
-                    scene + (attempt == 2 ? "_RETRY" : ""),
+                    attemptScene,
                     sysPrompt.toString(),
                     List.of(new ChatMessageInput("user", currentUserPrompt)),
                     req.temperature() != null ? req.temperature() : 0.2,
-                    4096,
+                    maxTokens,
                     model
             );
-            lastRawOutput = chat(chatReq);
-            String cleaned = JsonPayloadCleaner.cleanToJson(lastRawOutput);
+
+            ChatCompletionResult completion = invokeChatCompletionWithJsonModeFallback(chatReq, allowJsonMode);
+            if (!completion.usedJsonMode()) {
+                allowJsonMode = false;
+            }
+
+            String rawOutput = completion.content() == null ? "" : completion.content();
+            String cleaned = JsonPayloadCleaner.cleanToJson(rawOutput, expectObject);
+            String finishReason = completion.finishReason();
+
             try {
-                return objectMapper.readValue(cleaned, targetType);
+                JsonNode rootNode = objectMapper.readTree(cleaned);
+                if (rootNode == null || rootNode.isMissingNode() || rootNode.isNull()) {
+                    throw new StructuredContractException(FailureKind.EMPTY_OR_MALFORMED, "$", "输出为空或非合法 JSON");
+                }
+                if (expectObject && !rootNode.isObject()) {
+                    throw new StructuredContractException(
+                            FailureKind.ROOT_NOT_OBJECT,
+                            "$",
+                            "期望顶层 JSON 对象，但收到 " + rootNode.getNodeType()
+                    );
+                }
+                validateRequiredStructure(rootNode, targetType);
+                return objectMapper.treeToValue(rootNode, targetType);
             } catch (Exception ex) {
-                lastParseError = ex;
-                log.warn("Structured JSON parse failed on attempt {} for {}: {}", attempt, targetType.getSimpleName(), ex.getMessage());
+                lastFailure = diagnoseFailure(ex, finishReason, rawOutput, cleaned, expectObject);
+                log.warn(
+                        "Structured JSON parse failed: scene={}, target={}, attempt={}/{}, kind={}, finishReason={}, rawLen={}, cleanedLen={}, rootShape={}, errorPath={}, reason={}",
+                        scene,
+                        targetType.getSimpleName(),
+                        attempt,
+                        totalAttempts,
+                        lastFailure.kind(),
+                        finishReason,
+                        rawOutput.length(),
+                        cleaned.length(),
+                        lastFailure.rootShape(),
+                        lastFailure.errorPath(),
+                        lastFailure.sanitizedMessage()
+                );
             }
         }
-        throw new BusinessException(ErrorCode.MODEL_CALL_FAILED,
-                "结构化输出反序列化失败（已重试1次）: " + (lastParseError == null ? "unknown" : lastParseError.getMessage()));
+
+        String summary = lastFailure == null
+                ? "unknown"
+                : String.format("[%s finish_reason=%s path=%s shape=%s] %s",
+                lastFailure.kind(), lastFailure.finishReason(), lastFailure.errorPath(),
+                lastFailure.rootShape(), lastFailure.sanitizedMessage());
+        throw new BusinessException(
+                ErrorCode.MODEL_CALL_FAILED,
+                "结构化输出反序列化失败（已重试" + (totalAttempts - 1) + "次）: " + summary
+        );
     }
 
     @Override
@@ -162,25 +218,86 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         if (texts == null || texts.isEmpty()) {
             return List.of();
         }
-        String model = aiProperties.getEmbeddingModel();
+        AiProperties.EmbeddingProperties emb = aiProperties.getEmbedding();
+        String provider = resolveEmbeddingProvider(emb);
+
+        if ("disabled".equals(provider)) {
+            throw new BusinessException(ErrorCode.MODEL_CALL_FAILED,
+                    "向量服务已禁用（app.ai.embedding.provider=disabled），请配置独立 Embedding 服务或启用本地向量引擎");
+        }
+
+        if ("local".equals(provider)) {
+            long start = System.currentTimeMillis();
+            String model = localEmbeddingEngine.modelId();
+            try {
+                List<float[]> vectors = localEmbeddingEngine.embed(texts);
+                modelLogService.recordSuccess(null, "EMBED", model,
+                        System.currentTimeMillis() - start, estimateTokens(String.join(" ", texts)));
+                return vectors;
+            } catch (Exception ex) {
+                modelLogService.recordFailure(null, "EMBED", model,
+                        System.currentTimeMillis() - start, 0, ex.getMessage());
+                throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "本地文本向量化失败: " + ex.getMessage(), ex);
+            }
+        }
+
+        // 独立 OpenAI 兼容 Embedding 服务（绝不回退到聊天模型的 baseUrl / apiKey）
+        if (embeddingRestClient == null || emb.getBaseUrl() == null || emb.getBaseUrl().isBlank()) {
+            throw new BusinessException(ErrorCode.MODEL_CALL_FAILED,
+                    "未配置独立的 Embedding 服务地址（app.ai.embedding.base-url / AI_EMBEDDING_BASE_URL），"
+                            + "且未启用本地向量模式（app.ai.embedding.provider=local 或 auto）");
+        }
+        String embeddingApiKey = emb.getApiKey() == null ? "" : emb.getApiKey().trim();
+        if (embeddingApiKey.isEmpty() && !isLocalEndpoint(emb.getBaseUrl())) {
+            throw new BusinessException(ErrorCode.MODEL_CALL_FAILED,
+                    "未配置独立的 Embedding API Key（app.ai.embedding.api-key / AI_EMBEDDING_API_KEY）");
+        }
+        String model = (emb.getModel() != null && !emb.getModel().isBlank())
+                ? emb.getModel().trim()
+                : aiProperties.getEmbeddingModel();
         Map<String, Object> body = Map.of("model", model, "input", texts);
 
-        return executeAudited(null, "EMBED", model, ErrorCode.MODEL_CALL_FAILED, "文本向量化失败", () -> {
-            String raw = postJson("/embeddings", body);
+        long start = System.currentTimeMillis();
+        try {
+            String raw = executeWithRetry(() -> {
+                RestClient.RequestBodySpec spec = embeddingRestClient.post()
+                        .uri("/embeddings")
+                        .contentType(MediaType.APPLICATION_JSON);
+                if (!embeddingApiKey.isEmpty()) {
+                    spec = spec.header(HttpHeaders.AUTHORIZATION, "Bearer " + embeddingApiKey);
+                }
+                return spec.body(body).retrieve().body(String.class);
+            });
             JsonNode root = objectMapper.readTree(raw);
             JsonNode dataArr = root.path("data");
-            List<float[]> vectors = new ArrayList<>();
+            if (!dataArr.isArray() || dataArr.size() != texts.size()) {
+                throw new BusinessException(ErrorCode.MODEL_CALL_FAILED,
+                        "Embedding 服务返回条数异常：期望 " + texts.size() + " 条，实际 " + (dataArr.isArray() ? dataArr.size() : 0) + " 条");
+            }
+            List<float[]> vectors = new ArrayList<>(dataArr.size());
             for (JsonNode item : dataArr) {
-                JsonNode emb = item.path("embedding");
-                float[] vec = new float[emb.size()];
-                for (int i = 0; i < emb.size(); i++) {
-                    vec[i] = (float) emb.get(i).asDouble();
+                JsonNode embNode = item.path("embedding");
+                if (!embNode.isArray() || embNode.isEmpty()) {
+                    throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "Embedding 服务返回了空向量");
+                }
+                float[] vec = new float[embNode.size()];
+                for (int i = 0; i < embNode.size(); i++) {
+                    vec[i] = (float) embNode.get(i).asDouble();
                 }
                 vectors.add(vec);
             }
             int promptTokens = root.path("usage").path("prompt_tokens").asInt(estimateTokens(String.join(" ", texts)));
-            return new AuditedResult<>(vectors, promptTokens);
-        });
+            modelLogService.recordSuccess(null, "EMBED", model, System.currentTimeMillis() - start, promptTokens);
+            return vectors;
+        } catch (BusinessException ex) {
+            String msg = "Embedding 服务调用失败（" + sanitizeEndpoint(emb.getBaseUrl()) + " / " + model + "）: " + ex.getMessage();
+            modelLogService.recordFailure(null, "EMBED", model, System.currentTimeMillis() - start, 0, msg);
+            throw new BusinessException(ex.getErrorCode(), msg, ex);
+        } catch (Exception ex) {
+            String msg = "Embedding 服务调用失败（" + sanitizeEndpoint(emb.getBaseUrl()) + " / " + model + "）: " + ex.getMessage();
+            modelLogService.recordFailure(null, "EMBED", model, System.currentTimeMillis() - start, 0, msg);
+            throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, msg, ex);
+        }
     }
 
     @Override
@@ -197,7 +314,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         multipart.add("file", new FileSystemResource(path));
 
         return executeAudited(null, "ASR", model, ErrorCode.TRANSCRIBE_FAILED, "云端语音转写失败", () -> {
-            String raw = executeWithRetry(() -> restClient.post()
+            String raw = executeWithRetry(() -> chatRestClient.post()
                     .uri("/audio/transcriptions")
                     .header(HttpHeaders.AUTHORIZATION, bearerHeader())
                     .contentType(MediaType.MULTIPART_FORM_DATA)
@@ -261,7 +378,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                         "messages", List.of(Map.of("role", "user", "content", contentParts)),
                         "temperature", 0.2
                 );
-                String raw = postJson("/chat/completions", body);
+                String raw = postChatJson("/chat/completions", body);
                 JsonNode root = objectMapper.readTree(raw);
                 String summary = root.path("choices").path(0).path("message").path("content").asString("");
                 return new AuditedResult<>(List.of(new FrameSummaryDTO("00:00:00", summary, summary)), 0);
@@ -269,6 +386,271 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                 throw new BusinessException(ErrorCode.PARSE_FAILED, "读取媒体文件失败: " + ex.getMessage(), ex);
             }
         });
+    }
+
+    /** 解析生效的 Embedding 供应商模式，便于配置检查与测试断言。 */
+    public String resolvedEmbeddingProvider() {
+        return resolveEmbeddingProvider(aiProperties.getEmbedding());
+    }
+
+    private ChatCompletionResult invokeChatCompletionWithJsonModeFallback(ChatRequest req, boolean jsonObjectMode) {
+        if (!jsonObjectMode) {
+            return invokeChatCompletion(req, false);
+        }
+        try {
+            return invokeChatCompletion(req, true);
+        } catch (BusinessException ex) {
+            String msg = ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(Locale.ROOT);
+            if (msg.contains("http 400") && (msg.contains("response_format") || msg.contains("json_object"))) {
+                log.warn("Upstream rejected response_format=json_object, falling back to prompt-only JSON mode for scene={}", req.scene());
+                return invokeChatCompletion(req, false);
+            }
+            throw ex;
+        }
+    }
+
+    private ChatCompletionResult invokeChatCompletion(ChatRequest req, boolean jsonObjectMode) {
+        String model = (req.model() != null && !req.model().isBlank()) ? req.model() : aiProperties.getChatModel();
+        String scene = req.scene() == null ? "CHAT" : req.scene();
+
+        List<Map<String, Object>> messages = new ArrayList<>();
+        if (req.systemPrompt() != null && !req.systemPrompt().isBlank()) {
+            messages.add(Map.of("role", "system", "content", req.systemPrompt()));
+        }
+        if (req.messages() != null) {
+            for (ChatMessageInput m : req.messages()) {
+                messages.add(Map.of("role", m.role(), "content", m.content()));
+            }
+        }
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", model);
+        body.put("messages", messages);
+        body.put("temperature", req.temperature() != null ? req.temperature() : 0.3);
+        if (req.maxTokens() != null) {
+            body.put("max_tokens", req.maxTokens());
+        }
+        if (jsonObjectMode) {
+            body.put("response_format", Map.of("type", "json_object"));
+        }
+
+        return executeAudited(req.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED, "大模型对话调用失败", () -> {
+            String raw = postChatJson("/chat/completions", body);
+            JsonNode root = objectMapper.readTree(raw);
+            JsonNode firstChoice = root.path("choices").path(0);
+            String content = firstChoice.path("message").path("content").asString("");
+            String finishReason = firstChoice.path("finish_reason").asString("unknown");
+            int promptTokens = root.path("usage").path("prompt_tokens").asInt(estimateTokens(messages.toString()));
+            int completionTokens = root.path("usage").path("completion_tokens").asInt(estimateTokens(content));
+            return new AuditedResult<>(
+                    new ChatCompletionResult(content, finishReason, promptTokens, completionTokens, jsonObjectMode),
+                    promptTokens
+            );
+        });
+    }
+
+    private int resolveStructuredMaxTokens(String scene) {
+        if (scene == null) {
+            return aiProperties.getStructuredMaxTokens();
+        }
+        String upper = scene.toUpperCase(Locale.ROOT);
+        if (upper.startsWith("LESSON_GENERATE") || upper.startsWith("LESSON_REPAIR")) {
+            return aiProperties.getLessonMaxTokens();
+        }
+        if (upper.startsWith("INTENT_EXTRACT")) {
+            return aiProperties.getIntentMaxTokens();
+        }
+        if (upper.startsWith("LESSON_PATCH")) {
+            return aiProperties.getPatchMaxTokens();
+        }
+        return aiProperties.getStructuredMaxTokens();
+    }
+
+    private boolean expectsJsonObject(Class<?> targetType) {
+        return targetType != null
+                && !targetType.isArray()
+                && !Collection.class.isAssignableFrom(targetType)
+                && !List.class.isAssignableFrom(targetType);
+    }
+
+    private void validateRequiredStructure(JsonNode rootNode, Class<?> targetType) {
+        if (targetType == LessonCandidateDTO.class) {
+            if (!rootNode.has("title") || rootNode.path("title").isNull() || rootNode.path("title").asString("").isBlank()) {
+                throw new StructuredContractException(FailureKind.MISSING_REQUIRED_FIELD, "$.title", "缺少非空 title 字段");
+            }
+            JsonNode blocks = rootNode.path("blocks");
+            if (!blocks.isArray() || blocks.isEmpty()) {
+                throw new StructuredContractException(FailureKind.MISSING_REQUIRED_FIELD, "$.blocks", "blocks 必须为非空 JSON 数组");
+            }
+        }
+    }
+
+    private String buildAttemptUserPrompt(String baseUserPrompt,
+                                          int attempt,
+                                          FailureDiagnosis lastFailure,
+                                          boolean expectObject) {
+        if (attempt <= 1 || lastFailure == null) {
+            return baseUserPrompt;
+        }
+        return switch (lastFailure.kind()) {
+            case TRUNCATED -> baseUserPrompt
+                    + "\n\n【上一次输出因超过长度限制在末尾截断（finish_reason=" + lastFailure.finishReason()
+                    + "，错误路径=" + lastFailure.errorPath() + "），请重新生成完整可解析的 JSON】\n"
+                    + "要求：保留全部核心知识点、必填结构字段、必要代码/变体/练习与引用，适度精简冗长说明文字，确保输出在 token 预算内完整闭合。";
+            case ROOT_NOT_OBJECT -> baseUserPrompt
+                    + "\n\n【上一次输出根节点类型错误（收到 " + lastFailure.rootShape() + "，而非 JSON 对象）】\n"
+                    + "请严格输出单个顶层 JSON 对象（以 { 开头，以 } 结尾），严禁用 JSON 数组 [...] 包裹，也不要附加任何说明文字或代码块围栏。";
+            case MISSING_REQUIRED_FIELD, SCHEMA_MISMATCH, EMPTY_OR_MALFORMED -> baseUserPrompt
+                    + "\n\n【上一次结构化输出解析失败，请修正为严格合法的 JSON"
+                    + (expectObject ? " 对象" : "") + "】\n"
+                    + "失败类型：" + lastFailure.kind()
+                    + "\n错误路径：" + lastFailure.errorPath()
+                    + "\n输出结构形状：" + lastFailure.rootShape()
+                    + "\n错误原因：" + lastFailure.sanitizedMessage();
+        };
+    }
+
+    private FailureDiagnosis diagnoseFailure(Exception ex,
+                                             String finishReason,
+                                             String rawOutput,
+                                             String cleaned,
+                                             boolean expectObject) {
+        String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+        String lowerMsg = msg.toLowerCase(Locale.ROOT);
+        String rootShape = inspectShape(cleaned);
+        String errorPath = extractErrorPath(ex);
+
+        if (ex instanceof StructuredContractException sce) {
+            return new FailureDiagnosis(sce.kind(), finishReason, sce.path(), rootShape, sce.getMessage());
+        }
+        if ("length".equalsIgnoreCase(finishReason)
+                || lowerMsg.contains("unexpected end-of-input")
+                || lowerMsg.contains("eof")) {
+            return new FailureDiagnosis(
+                    FailureKind.TRUNCATED,
+                    finishReason,
+                    errorPath,
+                    rootShape,
+                    "输出在未闭合前被截断（rawLen=" + rawOutput.length() + ", finish_reason=" + finishReason + "）"
+            );
+        }
+        if (expectObject && (lowerMsg.contains("start_array") || rootShape.startsWith("ARRAY"))) {
+            return new FailureDiagnosis(
+                    FailureKind.ROOT_NOT_OBJECT,
+                    finishReason,
+                    errorPath,
+                    rootShape,
+                    "期望 JSON 对象但模型返回了 JSON 数组"
+            );
+        }
+        if (cleaned == null || cleaned.isBlank()) {
+            return new FailureDiagnosis(
+                    FailureKind.EMPTY_OR_MALFORMED,
+                    finishReason,
+                    "$",
+                    "EMPTY",
+                    "模型返回内容为空"
+            );
+        }
+        return new FailureDiagnosis(
+                FailureKind.SCHEMA_MISMATCH,
+                finishReason,
+                errorPath,
+                rootShape,
+                sanitizeErrorMessage(msg)
+        );
+    }
+
+    private String inspectShape(String cleaned) {
+        if (cleaned == null || cleaned.isBlank()) {
+            return "EMPTY";
+        }
+        try {
+            JsonNode node = objectMapper.readTree(cleaned);
+            if (node == null || node.isMissingNode()) {
+                return "MISSING";
+            }
+            if (node.isObject()) {
+                List<String> keys = new ArrayList<>();
+                node.propertyNames().forEach(k -> {
+                    if (keys.size() < 8) {
+                        keys.add(k);
+                    }
+                });
+                return "OBJECT(keys=" + keys + ")";
+            }
+            if (node.isArray()) {
+                return "ARRAY(size=" + node.size() + ")";
+            }
+            return node.getNodeType().name();
+        } catch (Exception ignored) {
+            char first = cleaned.trim().charAt(0);
+            if (first == '{') {
+                return "UNCLOSED_OBJECT";
+            }
+            if (first == '[') {
+                return "UNCLOSED_ARRAY";
+            }
+            return "TEXT";
+        }
+    }
+
+    private String extractErrorPath(Exception ex) {
+        if (ex instanceof DatabindException dbe) {
+            String ref = dbe.getPathReference();
+            if (ref != null && !ref.isBlank()) {
+                return sanitizeErrorMessage(ref);
+            }
+        }
+        return "$";
+    }
+
+    private String sanitizeErrorMessage(String msg) {
+        if (msg == null || msg.isBlank()) {
+            return "unknown";
+        }
+        // 去掉 Jackson 冗余的 Source/REDACTED 噪音，保留核心错误定位
+        String compact = msg.replaceAll("\\s+at\\s+\\[Source:[^\\]]*\\]", "").replaceAll("\\s+", " ").trim();
+        return compact.length() <= 240 ? compact : compact.substring(0, 240) + "...";
+    }
+
+    private String resolveEmbeddingProvider(AiProperties.EmbeddingProperties emb) {
+        String configured = emb == null || emb.getProvider() == null
+                ? "auto"
+                : emb.getProvider().trim().toLowerCase(Locale.ROOT);
+        if ("local".equals(configured) || "local-ngram".equals(configured)) {
+            return "local";
+        }
+        if ("disabled".equals(configured) || "none".equals(configured)) {
+            return "disabled";
+        }
+        if ("openai-compatible".equals(configured) || "remote".equals(configured)) {
+            return "openai-compatible";
+        }
+        // auto: 仅当显式配置了独立的 embedding baseUrl 时才走外部向量服务，否则使用本地向量引擎
+        boolean hasSeparateUrl = emb != null && emb.getBaseUrl() != null && !emb.getBaseUrl().isBlank();
+        return hasSeparateUrl ? "openai-compatible" : "local";
+    }
+
+    private boolean isLocalEndpoint(String baseUrl) {
+        try {
+            String host = URI.create(baseUrl.trim()).getHost();
+            return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host) || "::1".equals(host);
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    private String sanitizeEndpoint(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return "<unconfigured>";
+        }
+        try {
+            URI uri = URI.create(baseUrl.trim());
+            return uri.getScheme() + "://" + uri.getHost() + (uri.getPort() > 0 ? ":" + uri.getPort() : "") + uri.getPath();
+        } catch (Exception ex) {
+            return "<invalid-url>";
+        }
     }
 
     private <R> R executeAudited(String projectId,
@@ -292,8 +674,8 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         }
     }
 
-    private String postJson(String uri, Object body) {
-        return executeWithRetry(() -> restClient.post()
+    private String postChatJson(String uri, Object body) {
+        return executeWithRetry(() -> chatRestClient.post()
                 .uri(uri)
                 .header(HttpHeaders.AUTHORIZATION, bearerHeader())
                 .contentType(MediaType.APPLICATION_JSON)
@@ -328,7 +710,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                         "大模型接口返回 HTTP " + status + ": " + ex.getResponseBodyAsString(), ex);
             } catch (ResourceAccessException ex) {
                 boolean isTimeout = ex.getCause() instanceof SocketTimeoutException
-                        || (ex.getMessage() != null && ex.getMessage().toLowerCase().contains("timed out"));
+                        || (ex.getMessage() != null && ex.getMessage().toLowerCase(Locale.ROOT).contains("timed out"));
                 if (attempt < maxRetries) {
                     log.warn("AI upstream IO error ({}), retrying attempt {}/{} after {}ms", ex.getMessage(), attempt + 1, maxRetries, backoffMs);
                     sleepQuietly(backoffMs);
@@ -367,5 +749,41 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     }
 
     private record AuditedResult<R>(R value, int promptTokens) {
+    }
+
+    private record ChatCompletionResult(String content, String finishReason,
+                                        int promptTokens, int completionTokens,
+                                        boolean usedJsonMode) {
+    }
+
+    private enum FailureKind {
+        TRUNCATED,
+        ROOT_NOT_OBJECT,
+        MISSING_REQUIRED_FIELD,
+        SCHEMA_MISMATCH,
+        EMPTY_OR_MALFORMED
+    }
+
+    private record FailureDiagnosis(FailureKind kind, String finishReason, String errorPath,
+                                    String rootShape, String sanitizedMessage) {
+    }
+
+    private static final class StructuredContractException extends RuntimeException {
+        private final FailureKind kind;
+        private final String path;
+
+        private StructuredContractException(FailureKind kind, String path, String message) {
+            super(message);
+            this.kind = kind;
+            this.path = path;
+        }
+
+        private FailureKind kind() {
+            return kind;
+        }
+
+        private String path() {
+            return path;
+        }
     }
 }

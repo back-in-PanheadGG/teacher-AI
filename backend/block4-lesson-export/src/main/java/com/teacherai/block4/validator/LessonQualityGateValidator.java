@@ -10,6 +10,10 @@ import com.teacherai.contract.common.ErrorCode;
 import com.teacherai.contract.lesson.BlockType;
 import com.teacherai.contract.lesson.LessonCandidateDTO;
 import com.teacherai.contract.lesson.QualityGateItemDTO;
+import com.teacherai.contract.sandbox.CodePreflightResultDTO;
+import com.teacherai.contract.sandbox.CodePreflightService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -43,6 +47,21 @@ public class LessonQualityGateValidator {
 
     public static final String NO_CITATION_SUGGESTION =
             "当前课时未引用知识库证据，建议绑定课件重新生成";
+
+    private final CodePreflightService codePreflightService;
+
+    public LessonQualityGateValidator() {
+        this((CodePreflightService) null);
+    }
+
+    @Autowired
+    public LessonQualityGateValidator(ObjectProvider<CodePreflightService> codePreflightServiceProvider) {
+        this(codePreflightServiceProvider == null ? null : codePreflightServiceProvider.getIfAvailable());
+    }
+
+    public LessonQualityGateValidator(CodePreflightService codePreflightService) {
+        this.codePreflightService = codePreflightService;
+    }
 
     /** Six rules, always evaluated and always returned in this exact order. */
     public List<QualityGateItemDTO> validate(LessonCandidateDTO candidate) {
@@ -240,6 +259,13 @@ public class LessonQualityGateValidator {
                 hints.add(label + " 的源码共 " + totalLines + " 行，请将 suggestedBreakpoints 的行号调整到 1.."
                         + totalLines + " 之间（越界值：[" + join(badBreakpoints) + "]）");
             }
+            if (codePreflightService != null && isPythonLanguage(payload.language())) {
+                CodePreflightResultDTO preflight = codePreflightService.preflight(payload.language(), payload.sourceCode());
+                if (preflight != null && !preflight.valid()) {
+                    problems.add(label + " 的基准代码未通过沙箱兼容预检：" + preflight.message());
+                    hints.add("请修正 " + label + " 中不被沙箱支持的语法或受限标识符，确保可直接运行调试");
+                }
+            }
 
             List<CodeVariantDTO> variants = payload.variants() == null ? List.of() : payload.variants();
             for (int v = 0; v < variants.size(); v++) {
@@ -265,6 +291,13 @@ public class LessonQualityGateValidator {
                     hints.add(variantLabel + " 的源码共 " + variantLines + " 行，请将 modifiedLines 调整到 1.."
                             + variantLines + " 之间（行号上限 " + variantLines + "，越界值：["
                             + join(badModifiedLines) + "]）");
+                }
+                if (codePreflightService != null && isPythonLanguage(payload.language())) {
+                    CodePreflightResultDTO variantPreflight = codePreflightService.preflight(payload.language(), variant.sourceCode());
+                    if (variantPreflight != null && !variantPreflight.valid()) {
+                        problems.add(variantLabel + " 未通过沙箱兼容预检：" + variantPreflight.message());
+                        hints.add("请修正 " + variantLabel + " 中不被沙箱支持的语法或受限标识符");
+                    }
                 }
             }
         }
@@ -429,6 +462,10 @@ public class LessonQualityGateValidator {
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private static boolean isPythonLanguage(String language) {
+        return language == null || language.isBlank() || "python".equalsIgnoreCase(language.trim());
     }
 
     private static String join(List<String> parts) {

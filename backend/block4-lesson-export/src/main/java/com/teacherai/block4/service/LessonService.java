@@ -43,6 +43,14 @@ public abstract class LessonService implements LessonVersionService, LessonCodeQ
     protected abstract ExportArtifact findExport(String id);
     protected abstract String rewrite(LessonSnapshotDTO base, LessonBlockDTO block, String instruction);
 
+    /** 局部 AI 改写结果：除新正文外，可按需提供目标块同步标题及跨块一致性复核提示。 */
+    protected record RewriteResult(String markdownContent, String suggestedTitle, String consistencyNote) {
+    }
+
+    protected RewriteResult rewriteBlock(LessonSnapshotDTO base, LessonBlockDTO block, String instruction) {
+        return new RewriteResult(rewrite(base, block, instruction), null, null);
+    }
+
     protected LessonSnapshotDTO latest(String projectId) {
         List<LessonSnapshotDTO> list = versions(projectId);
         return list.isEmpty() ? null : list.getLast();
@@ -112,18 +120,33 @@ public abstract class LessonService implements LessonVersionService, LessonCodeQ
         }
 
         boolean found = false;
+        String consistencyNote = null;
+        boolean titleSynced = false;
         List<LessonBlockDTO> updatedBlocks = new ArrayList<>();
         for (LessonBlockDTO b : base.blocks()) {
             if (b.blockId().equals(req.blockId())) {
                 found = true;
-                String newMarkdown = req.mode() == PatchMode.MANUAL
-                        ? req.instructionOrContent()
-                        : rewrite(base, b, req.instructionOrContent());
+                String newMarkdown;
+                String newTitle = b.title();
+                if (req.mode() == PatchMode.MANUAL) {
+                    newMarkdown = req.instructionOrContent();
+                } else {
+                    RewriteResult rewritten = rewriteBlock(base, b, req.instructionOrContent());
+                    newMarkdown = rewritten.markdownContent();
+                    if (rewritten.suggestedTitle() != null && !rewritten.suggestedTitle().isBlank()
+                            && !rewritten.suggestedTitle().trim().equals(b.title())) {
+                        newTitle = rewritten.suggestedTitle().trim();
+                        titleSynced = true;
+                    }
+                    if (rewritten.consistencyNote() != null && !rewritten.consistencyNote().isBlank()) {
+                        consistencyNote = rewritten.consistencyNote().trim();
+                    }
+                }
                 // 完整保留互动课时扩展字段（sectionLabel / calloutType / exercisePayload / terms），避免局部修订丢失元数据
                 updatedBlocks.add(new LessonBlockDTO(
                         b.blockId(),
                         b.blockType(),
-                        b.title(),
+                        newTitle,
                         newMarkdown,
                         b.codePayload(),
                         b.citedChunkIds(),
@@ -147,8 +170,14 @@ public abstract class LessonService implements LessonVersionService, LessonCodeQ
         if (!latest.versionId().equals(versionId)) {
             throw conflict(latest);
         }
-        return commitSnapshot(base.projectId(), nextCandidate,
-                "局部修改块 [" + req.blockId() + "] (" + req.mode() + ")", base);
+        StringBuilder note = new StringBuilder("局部修改块 [").append(req.blockId()).append("] (").append(req.mode()).append(")");
+        if (titleSynced) {
+            note.append(" · 已同步块标题");
+        }
+        if (consistencyNote != null) {
+            note.append(" · 复核提示：").append(consistencyNote);
+        }
+        return commitSnapshot(base.projectId(), nextCandidate, note.toString(), base);
     }
 
     public String renderPreviewHtml(String versionId) {

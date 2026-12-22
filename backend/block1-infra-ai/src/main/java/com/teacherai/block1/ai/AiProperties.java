@@ -29,7 +29,7 @@ public class AiProperties {
     private String asrModel = "whisper-1";
 
     /**
-     * 连接超时 <= 5000ms，读取超时 <= 60000ms。
+     * 连接超时 <= 5000ms，读取超时默认 60000ms（长课时生成最高可配置至 300000ms）。
      */
     private int connectTimeoutMs = 5000;
     private int readTimeoutMs = 60000;
@@ -40,9 +40,24 @@ public class AiProperties {
     private int maxRetries = 2;
 
     /**
+     * 结构化输出场景 Token 预算与 JSON 约束开关。
+     */
+    private int structuredMaxTokens = 4096;
+    private int lessonMaxTokens = 8192;
+    private int intentMaxTokens = 2048;
+    private int patchMaxTokens = 4096;
+    private boolean useJsonObjectResponseFormat = true;
+    private int structuredMaxRetries = 2;
+
+    /**
      * Mock 向量固定维度。
      */
     private int mockEmbeddingDim = 128;
+
+    /**
+     * 独立的 Embedding 向量化配置，与聊天模型地址/凭证/客户端解耦。
+     */
+    private EmbeddingProperties embedding = new EmbeddingProperties();
 
     public boolean isMock() {
         return mock;
@@ -109,7 +124,7 @@ public class AiProperties {
     }
 
     public int getReadTimeoutMs() {
-        return Math.clamp(readTimeoutMs, 1000, 60000);
+        return Math.clamp(readTimeoutMs, 1000, 300000);
     }
 
     public void setReadTimeoutMs(int readTimeoutMs) {
@@ -124,11 +139,145 @@ public class AiProperties {
         this.maxRetries = maxRetries;
     }
 
+    public int getStructuredMaxTokens() {
+        return Math.clamp(structuredMaxTokens, 512, 16384);
+    }
+
+    public void setStructuredMaxTokens(int structuredMaxTokens) {
+        this.structuredMaxTokens = structuredMaxTokens;
+    }
+
+    public int getLessonMaxTokens() {
+        return Math.clamp(lessonMaxTokens, 2048, 16384);
+    }
+
+    public void setLessonMaxTokens(int lessonMaxTokens) {
+        this.lessonMaxTokens = lessonMaxTokens;
+    }
+
+    public int getIntentMaxTokens() {
+        return Math.clamp(intentMaxTokens, 512, 8192);
+    }
+
+    public void setIntentMaxTokens(int intentMaxTokens) {
+        this.intentMaxTokens = intentMaxTokens;
+    }
+
+    public int getPatchMaxTokens() {
+        return Math.clamp(patchMaxTokens, 1024, 16384);
+    }
+
+    public void setPatchMaxTokens(int patchMaxTokens) {
+        this.patchMaxTokens = patchMaxTokens;
+    }
+
+    public boolean isUseJsonObjectResponseFormat() {
+        return useJsonObjectResponseFormat;
+    }
+
+    public void setUseJsonObjectResponseFormat(boolean useJsonObjectResponseFormat) {
+        this.useJsonObjectResponseFormat = useJsonObjectResponseFormat;
+    }
+
+    public int getStructuredMaxRetries() {
+        return Math.clamp(structuredMaxRetries, 0, 3);
+    }
+
+    public void setStructuredMaxRetries(int structuredMaxRetries) {
+        this.structuredMaxRetries = structuredMaxRetries;
+    }
+
     public int getMockEmbeddingDim() {
         return mockEmbeddingDim;
     }
 
     public void setMockEmbeddingDim(int mockEmbeddingDim) {
         this.mockEmbeddingDim = mockEmbeddingDim;
+    }
+
+    public EmbeddingProperties getEmbedding() {
+        return embedding;
+    }
+
+    public void setEmbedding(EmbeddingProperties embedding) {
+        this.embedding = embedding == null ? new EmbeddingProperties() : embedding;
+    }
+
+    /**
+     * 独立的 Embedding 服务配置（前缀 {@code app.ai.embedding}）。
+     *
+     * <p>{@code provider} 支持：
+     * <ul>
+     *   <li>{@code auto}（默认）：当显式配置了 {@code baseUrl} 时使用独立 OpenAI 兼容向量服务，
+     *       否则启用本地确定性双语 N-gram 向量引擎（适配 DeepSeek 等未提供 {@code /embeddings} 的聊天供应商）；</li>
+     *   <li>{@code local}：强制使用本地确定性双语 N-gram 向量引擎；</li>
+     *   <li>{@code openai-compatible}：强制调用独立配置的 {@code baseUrl + /embeddings} 服务；</li>
+     *   <li>{@code disabled}：禁用向量化，交由检索层显式提示或降级关键词检索。</li>
+     * </ul></p>
+     */
+    public static class EmbeddingProperties {
+        private String provider = "auto";
+        private String baseUrl = "";
+        private String apiKey = "";
+        private String model = "text-embedding-3-small";
+        private int localDimension = 256;
+        private int connectTimeoutMs = 5000;
+        private int readTimeoutMs = 30000;
+
+        public String getProvider() {
+            return provider;
+        }
+
+        public void setProvider(String provider) {
+            this.provider = provider;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model;
+        }
+
+        public int getLocalDimension() {
+            return Math.clamp(localDimension, 64, 1024);
+        }
+
+        public void setLocalDimension(int localDimension) {
+            this.localDimension = localDimension;
+        }
+
+        public int getConnectTimeoutMs() {
+            return Math.clamp(connectTimeoutMs, 500, 15000);
+        }
+
+        public void setConnectTimeoutMs(int connectTimeoutMs) {
+            this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        public int getReadTimeoutMs() {
+            return Math.clamp(readTimeoutMs, 1000, 120000);
+        }
+
+        public void setReadTimeoutMs(int readTimeoutMs) {
+            this.readTimeoutMs = readTimeoutMs;
+        }
     }
 }

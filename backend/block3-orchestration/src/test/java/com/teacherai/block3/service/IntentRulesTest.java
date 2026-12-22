@@ -162,4 +162,38 @@ class IntentRulesTest {
                 .satisfies(error -> assertThat(((BusinessException) error).getErrorCode())
                         .isEqualTo(ErrorCode.BAD_REQUEST));
     }
+
+    @Test
+    void multiTurnSupportsNeedCodeDemoToggleAndIndependentNeedExerciseAndLegacyJson() {
+        IntentSnapshotDTO turn1 = new IntentSnapshotDTO(
+                "二分查找", "大二学生", 30, List.of("循环边界"), List.of(),
+                true, List.of(), null, null, null, null
+        );
+        // true -> false 且开启独立自测
+        IntentSnapshotDTO turn2Extracted = new IntentSnapshotDTO(
+                "二分查找", "大二学生", 30, List.of("循环边界"), List.of(),
+                false, List.of(), null, null, null, true
+        );
+        IntentSnapshotDTO merged1 = IntentRules.mergeExtracted(turn1, turn2Extracted, List.of());
+        assertThat(merged1.needCodeDemo()).isFalse();
+        assertThat(merged1.needExercise()).isTrue();
+
+        // false -> true 且保留已设置的 needExercise
+        IntentSnapshotDTO turn3Extracted = new IntentSnapshotDTO(
+                "二分查找", "大二学生", 30, List.of("循环边界"), List.of(),
+                true, List.of(), null, null, null, null
+        );
+        IntentSnapshotDTO merged2 = IntentRules.mergeExtracted(merged1, turn3Extracted, List.of());
+        assertThat(merged2.needCodeDemo()).isTrue();
+        assertThat(merged2.needExercise()).isTrue();
+
+        // 历史 JSON 缺少 needExercise 字段时兼容反序列化
+        var mapper = new tools.jackson.databind.ObjectMapper();
+        IntentSnapshotDTO legacy = mapper.readValue("""
+                {"topic":"分数比较","targetAudience":"四年级","durationMinutes":10,"keyPoints":["同分母"],"boundMaterialIds":[],"needCodeDemo":false,"missingFields":[]}
+                """, IntentSnapshotDTO.class);
+        assertThat(legacy.needCodeDemo()).isFalse();
+        assertThat(legacy.needExercise()).isNull();
+        assertThat(IntentRules.withMissingFields(legacy).missingFields()).isEmpty();
+    }
 }

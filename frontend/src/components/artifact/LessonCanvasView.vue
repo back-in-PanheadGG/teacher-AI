@@ -22,16 +22,31 @@
       </el-dropdown>
     </div>
 
-    <div v-if="!selectedVersionId" v-loading="loadingVersions" class="lesson-empty">
-      <el-empty description="暂无课时版本，请在左侧对话中生成课时。" />
+    <div v-if="snapshotError" class="snapshot-error-banner" role="alert">
+      <div class="snapshot-error-copy">
+        <strong>{{ snapshotError.category === 'OFFLINE' ? '网络已断开' : '加载失败' }}：</strong>
+        <span>{{ snapshotError.message }}</span>
+        <span v-if="snapshot">（已保留当前展示的 v{{ snapshot.versionNo }} 画布）</span>
+      </div>
+      <el-button size="small" type="primary" plain :loading="loadingSnapshot || loadingVersions" @click="emit('retry-snapshot')">
+        重试加载
+      </el-button>
+    </div>
+
+    <div v-if="!selectedVersionId && !snapshot" v-loading="loadingVersions" class="lesson-empty">
+      <el-empty :description="snapshotError ? '当前无法获取课时版本，恢复网络后请点击重试。' : '暂无课时版本，请在左侧对话中生成课时。'">
+        <el-button v-if="snapshotError" type="primary" size="small" @click="emit('retry-snapshot')">重试</el-button>
+      </el-empty>
     </div>
 
     <div v-else class="lesson-content">
-      <InteractiveLessonView v-if="snapshot" :key="selectedVersionId" :snapshot="snapshot"
+      <InteractiveLessonView v-if="snapshot" :key="snapshot.versionId || selectedVersionId" :snapshot="snapshot"
         :project-id="projectId" :subject="subject" :materials="materials"
         :active="subView === 'interactive' && active" @revise="openPatch" />
       <div v-else-if="subView === 'interactive'" v-loading="loadingSnapshot" class="lesson-empty">
-        <el-empty v-if="!loadingSnapshot" description="课时快照加载失败，请刷新重试。" />
+        <el-empty v-if="!loadingSnapshot" description="课时快照加载失败，请点击重试。">
+          <el-button type="primary" size="small" @click="emit('retry-snapshot')">重试</el-button>
+        </el-empty>
       </div>
 
       <div v-if="subView === 'preview'" class="preview">
@@ -57,8 +72,8 @@
               <strong>{{ b.title }}</strong>
               <span class="cite-badge">引用 {{ b.citedChunkIds?.length || 0 }} 条证据</span>
             </button>
-            <button v-if="b.blockType === 'CODE'" type="button" class="jump-button"
-              :disabled="!b.codePayload?.sourceCode" @click="emit('jump-to-sandbox', b.blockId)">去沙箱调试 →</button>
+            <button v-if="b.blockType === 'CODE' && b.codePayload?.sourceCode?.trim()" type="button" class="jump-button"
+              @click="emit('jump-to-sandbox', b.blockId)">去沙箱调试 →</button>
           </div>
         </section>
 
@@ -107,11 +122,12 @@ const props = defineProps({
   selectedVersionId: { type: String, required: true },
   currentVersionNo: { type: [Number, String], default: null },
   snapshot: { type: Object, default: null },
+  snapshotError: { type: Object, default: null },
   loadingVersions: Boolean,
   loadingSnapshot: Boolean,
   active: Boolean,
 })
-const emit = defineEmits(['select-version', 'refresh-versions', 'version-patched', 'jump-to-sandbox'])
+const emit = defineEmits(['select-version', 'retry-snapshot', 'refresh-versions', 'version-patched', 'jump-to-sandbox'])
 const viewOptions = [
   { label: '交互课程页', value: 'interactive' },
   { label: '块级改写', value: 'patch' },
@@ -176,6 +192,10 @@ async function submitPatch() {
       instructionOrContent,
     })
     ElMessage.success(`修订成功，已生成 v${commit.versionNo}`)
+    if (commit.commitNote && commit.commitNote.includes('复核提示：')) {
+      const tip = commit.commitNote.slice(commit.commitNote.indexOf('复核提示：'))
+      ElMessage({ type: 'warning', message: tip, duration: 7000, showClose: true })
+    }
     patchForm.instructionOrContent = ''
     subView.value = 'interactive'
     emit('version-patched', commit.versionId)
@@ -239,6 +259,19 @@ async function handleExport(format) {
 }
 .document-frame iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--bg-surface); }
 .preview-loading, .lesson-empty { display: grid; place-items: center; color: var(--text-secondary); }
+.snapshot-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--status-warning, #e6a23c);
+  border-radius: var(--agent-radius);
+  background: var(--status-warning-soft, rgba(230, 162, 60, 0.1));
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.snapshot-error-copy { overflow-wrap: anywhere; }
 .preview-loading { position: absolute; inset: 8px; background: var(--bg-elevated); font: 15px var(--font-serif); }
 .lesson-empty { flex: 1; border: 1px dashed var(--border-strong); border-radius: var(--agent-radius); }
 .patch-layout {

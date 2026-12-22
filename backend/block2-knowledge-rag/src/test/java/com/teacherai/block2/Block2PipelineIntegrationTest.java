@@ -361,6 +361,29 @@ class Block2PipelineIntegrationTest {
         assertThat(locatorByChunkId.values()).allSatisfy(locator -> assertThat(locator).matches("P\\.\\d+"));
     }
 
+    @Test
+    @DisplayName("B1 回归：FAILED 资料可通过 /api/materials/{materialId}/reindex 失败重试并重建切片")
+    void reindexMaterialRecoversFailedRecordAndRebuildsChunks() throws Exception {
+        String projectId = createProject("重新索引验证");
+        String materialId = upload(projectId, "binary.txt",
+                "二分查找要求序列按非降序排列，采用闭区间 [left, right] 时循环条件为 left <= right，未找到返回 -1。".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        awaitStatus(materialId, MaterialStatus.READY);
+
+        // 模拟历史失败状态
+        forceStatus(materialId, MaterialStatus.FAILED);
+        chunkRepository.deleteAllByMaterialId(materialId);
+
+        mockMvc.perform(post("/api/materials/{materialId}/reindex", materialId)
+                        .header("X-Teacher-Id", TEACHER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.materialId").value(materialId))
+                .andExpect(jsonPath("$.data.taskId").isNotEmpty());
+
+        awaitStatus(materialId, MaterialStatus.READY);
+        assertThat(chunkRepository.countByMaterialId(materialId)).isGreaterThan(0);
+    }
+
     // ==================== 测试辅助 ====================
 
     private String createProject(String name) throws Exception {

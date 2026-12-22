@@ -115,7 +115,50 @@ public class VectorIndexService {
         for (int i = 0; i < entities.size(); i++) {
             putIndexedChunk(entities.get(i), allVectors.get(i));
         }
-        log.info("资料 {} 向量化完成: {} 条切片, 批次大小 {}", materialId, total, batchSize);
+        log.info("资料 {} 向量化完成: {} 条切片, 向量维度 {}, 批次大小 {}",
+                materialId, total, allVectors.isEmpty() ? 0 : allVectors.get(0).length, batchSize);
+        return total;
+    }
+
+    /** 仅关键词降级入库（当外部向量服务不可用且允许显式降级时保存可检索切片，向量置空数组）。 */
+    public int buildKeywordOnlyIndex(List<ChunkDraft> drafts, KbMaterialEntity material) {
+        if (drafts == null || drafts.isEmpty()) {
+            return 0;
+        }
+        String materialId = material.getMaterialId();
+        String projectId = material.getProjectId();
+        chunkRepository.deleteAllByMaterialId(materialId);
+        removeMaterial(materialId);
+
+        int total = drafts.size();
+        List<KbChunkEntity> entities = new ArrayList<>(total);
+        Instant now = Instant.now();
+        float[] emptyVector = new float[0];
+        String emptyJson = serializeVector(emptyVector);
+
+        for (int i = 0; i < total; i++) {
+            ChunkDraft draft = drafts.get(i);
+            KbChunkEntity entity = new KbChunkEntity();
+            entity.setChunkId(IdGenerator.prefixed("chk-", 16));
+            entity.setMaterialId(materialId);
+            entity.setProjectId(projectId);
+            entity.setChunkIndex(i);
+            entity.setSectionTitle(TextNormalizer.truncate(draft.sectionTitle(), TextNormalizer.MAX_TITLE_LENGTH));
+            entity.setContent(draft.content());
+            String locator = TextNormalizer.truncate(
+                    draft.sourceLocator() == null ? SourceLocator.unknown() : draft.sourceLocator(),
+                    MAX_SOURCE_LOCATOR_LENGTH);
+            entity.setSourceLocator(locator == null || locator.isBlank() ? SourceLocator.unknown() : locator);
+            entity.setTokenCount(draft.charCount());
+            entity.setEmbeddingJson(emptyJson);
+            entity.setCreatedAt(now);
+            entities.add(entity);
+        }
+        chunkRepository.saveAll(entities);
+        for (KbChunkEntity entity : entities) {
+            putIndexedChunk(entity, emptyVector);
+        }
+        log.warn("资料 {} 已降级为关键词索引（无向量）: {} 条切片", materialId, total);
         return total;
     }
 
@@ -145,14 +188,18 @@ public class VectorIndexService {
             int loaded = 0;
             for (KbChunkEntity entity : chunkRepository.findByProjectId(projectId)) {
                 float[] vector = deserializeVector(entity.getEmbeddingJson());
-                if (vector != null && vector.length > 0) {
-                    putIndexedChunk(entity, vector);
-                    loaded++;
-                }
+                // 允许无向量切片（降级或旧数据）进入内存，由检索层识别并按关键词通道兼容
+                putIndexedChunk(entity, vector == null ? new float[0] : vector);
+                loaded++;
             }
             loadedProjects.add(projectId);
             log.debug("项目 {} 向量索引已预热: {} 条", projectId, loaded);
         }
+    }
+
+    /** 判断两个向量维度是否一致且非空，防止跨模型/旧索引误做截断内积。 */
+    public boolean isDimensionCompatible(float[] a, float[] b) {
+        return a != null && b != null && a.length > 0 && a.length == b.length;
     }
 
     /** 删除资料时同步清理内存索引。 */
@@ -168,23 +215,19 @@ public class VectorIndexService {
 
     public float[] embedQuery(String text) {
         List<float[]> vectors = modelAdapterClient.embed(List.of(text));
-        if (vectors == null || vectors.isEmpty() || vectors.get(0) == null) {
-            throw new MaterialParseException("查询向量化失败：适配层未返回向量");
+        if (vectors == null || vectors.isEmpty() || vectors.get(0) == null || vectors.get(0).length == 0) {
+            throw new MaterialParseException("查询向量化失败：适配层未返回有效向量");
         }
         return vectors.get(0);
     }
 
-    /** 余弦相似度计算，零向量安全返回 0。 */
+    /** 余弦相似度计算，零向量或维度不匹配安全返回 0。 */
     public double cosineSimilarity(float[] a, float[] b) {
-        if (a == null || b == null) {
-            return 0.0;
-        }
-        int dim = Math.min(a.length, b.length);
-        if (dim == 0) {
+        if (!isDimensionCompatible(a, b)) {
             return 0.0;
         }
         double dot = 0.0, normA = 0.0, normB = 0.0;
-        for (int i = 0; i < dim; i++) {
+        for (int i = 0; i < a.length; i++) {
             dot += (double) a[i] * b[i];
             normA += (double) a[i] * a[i];
             normB += (double) b[i] * b[i];
