@@ -11,6 +11,23 @@ export function sourceLines(source) {
   return source ? source.replace(/\r\n?/g, '\n').split('\n') : []
 }
 
+export function runnableCodeBlocks(snapshot) {
+  return (snapshot?.blocks || []).filter(
+    (b) => b && b.blockType === 'CODE' && Boolean(b.codePayload?.sourceCode?.trim()),
+  )
+}
+
+export function resolveArtifactTabs({ versionNo, codeBlockCount, materialCount }) {
+  const tabs = [
+    { key: 'canvas', label: '教案画布', badge: versionNo == null ? null : `v${versionNo}` },
+  ]
+  if (codeBlockCount > 0) {
+    tabs.push({ key: 'sandbox', label: '代码沙箱', badge: codeBlockCount })
+  }
+  tabs.push({ key: 'knowledge', label: '知识库切片', badge: materialCount })
+  return tabs
+}
+
 export function suggestedBreakpoints(payload, source = payload?.sourceCode, fallback = []) {
   const lines = sourceLines(source)
   for (const suggestions of [payload?.suggestedBreakpoints, fallback]) {
@@ -55,9 +72,8 @@ function fallbackGate(title, outcomes, sections) {
       : item('BLOCKS', sections.length ? 'WARN' : 'FAIL', '课程章节不足', '补充讲解、练习或小结。'),
     invalidCode
       ? item('CODE_AND_BREAKPOINT_VALID', 'FAIL', '代码或推荐断点无效', '补齐源码并核对断点行号。')
-      : item('CODE_AND_BREAKPOINT_VALID', codeSections.length ? 'PASS' : 'WARN',
-        codeSections.length ? '代码与断点通过基础检查' : '当前课程没有代码实验',
-        codeSections.length ? undefined : '如课程需要调试演示，生成包含代码的版本。'),
+      : item('CODE_AND_BREAKPOINT_VALID', 'PASS',
+        codeSections.length ? '代码与断点通过基础检查' : '当前为非代码课程，无需代码实验'),
     citedCount
       ? item('CITATION_COVERAGE', 'WARN', citedCount + ' 个章节记录了引用，暂无校验结果')
       : item('CITATION_COVERAGE', 'WARN', '当前课程尚无资料引用', '上传并绑定参考课件后补充证据。'),

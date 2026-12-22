@@ -56,6 +56,9 @@ public class KnowledgeProperties {
     /** 解析耗时超过该秒数时打 WARN 日志（对齐任务书“30~50 页 ≤ 2 分钟”的性能红线）。 */
     private int slowParseWarnSeconds = 120;
 
+    /** 当显式配置的外部向量服务不可用时，解析阶段是否降级为仅关键词索引（默认 false，失败并提示重试）。 */
+    private boolean keywordFallbackOnEmbedError = false;
+
     public long getMaxFileSizeBytes() {
         return maxFileSizeBytes;
     }
@@ -166,5 +169,13 @@ public class KnowledgeProperties {
 
     public void setSlowParseWarnSeconds(int slowParseWarnSeconds) {
         this.slowParseWarnSeconds = slowParseWarnSeconds;
+    }
+
+    public boolean isKeywordFallbackOnEmbedError() {
+        return keywordFallbackOnEmbedError;
+    }
+
+    public void setKeywordFallbackOnEmbedError(boolean keywordFallbackOnEmbedError) {
+        this.keywordFallbackOnEmbedError = keywordFallbackOnEmbedError;
     }
 }

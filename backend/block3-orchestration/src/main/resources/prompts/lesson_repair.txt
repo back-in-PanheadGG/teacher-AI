@@ -2,11 +2,16 @@
 
 请基于 candidate 做最小但完整的定向修复，返回一份新的候选课时 LessonCandidateDTO。必须遵守：
 1. 逐条阅读 validationErrors，全部修复；保留 candidate 中已经正确的教学结构和内容，不要无故重写。
-2. 严格遵循同一套 teach 编排规则：至少 2 条学习目标、INTRO、KNOWLEDGE、SUMMARY；needCodeDemo=true 时包含 CODE 与 EXERCISE；needCodeDemo=false 时不得包含 CODE；所有 blockId 唯一，非 CODE 块正文非空，CODE 与 EXERCISE 负载完整。
+2. 严格遵循同一套 teach 编排规则：
+   - 至少 2 条学习目标、包含 INTRO、KNOWLEDGE、SUMMARY；
+   - 当 intent.needCodeDemo=false 时，严禁包含或重新插入 CODE 块，且必须清除任何多余的 codePayload 与“进入代码沙箱/运行代码”之类无意义指令；
+   - 当 intent.needCodeDemo=true 时，包含合法可运行的 CODE 块（不使用 import/open/eval/exec/input/装饰器/非法 dunder，断点指向可执行行）；
+   - 当 intent.needExercise=true 时，必须包含完整的 EXERCISE 块；
+   - 所有 blockId 唯一，非 CODE 块正文非空，CODE 与 EXERCISE 负载完整。
 3. 证据引用只能来自本次 evidence 中真实出现的 chunkId。
    - evidence 非空时，每个 KNOWLEDGE 块至少引用一个合法 chunkId，整套课时至少有引用；
    - evidence 为空时，所有 citedChunkIds 必须改为 []，不得编造或残留旧引用。
-4. 如果错误涉及越界断点、选项 key、缺少 payload 或字段类型，必须给出可被质量闸门接受的修复结果。
+4. 如果错误涉及沙箱预检失败（如 import、受限标识符或语法错误）、越界断点、选项 key、缺少 payload 或字段类型，必须给出可被沙箱与质量闸门完全接受的修复结果。
 5. 不要修改 intent，不要虚构资料 ID、资料名、页码或来源，不要输出与修复无关的说明。
 
-只返回一个严格的 LessonCandidateDTO JSON 对象，结构遵循目标 JSON Schema；不要任何 Markdown 代码块或额外文字。
+只返回一个严格合法的单个顶层 LessonCandidateDTO JSON 对象（以 { 开头、以 } 结尾），结构遵循目标 JSON Schema；严禁输出 JSON 数组、Markdown 代码块围栏或额外文字。

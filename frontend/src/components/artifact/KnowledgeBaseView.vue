@@ -35,9 +35,13 @@
       <el-table-column label="切片" width="48" align="right">
         <template #default="{ row }"><span class="count">{{ row.chunkCount ?? '—' }}</span></template>
       </el-table-column>
-      <el-table-column label="操作" width="96" align="right">
+      <el-table-column label="操作" width="136" align="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" :disabled="row.status !== 'READY'" @click="openChunks(row)">切片</el-button>
+          <el-button link type="warning" size="small" :loading="reindexingMaterialId === row.materialId"
+            :disabled="row.status === 'PARSING' || !!reindexingMaterialId" @click="reindexMaterial(row)">
+            {{ row.status === 'FAILED' ? '重试' : '重索引' }}
+          </el-button>
           <el-button link type="danger" size="small" :loading="deletingMaterialId === row.materialId"
             :disabled="!!deletingMaterialId" @click="deleteMaterial(row)">删除</el-button>
         </template>
@@ -79,6 +83,7 @@ const statusMeta = {
 }
 const usageTag = ref(USAGE_TAG_OPTIONS[1])
 const uploadingMaterial = ref(false)
+const reindexingMaterialId = ref('')
 const deletingMaterialId = ref('')
 const chunkDrawerVisible = ref(false)
 const selectedMaterialName = ref('')
@@ -128,6 +133,21 @@ async function openChunks(row) {
     console.warn('加载证据切片失败', error)
   } finally {
     if (chunkGuard.isCurrent(request)) loadingChunks.value = false
+  }
+}
+
+async function reindexMaterial(row) {
+  if (reindexingMaterialId.value || row.status === 'PARSING') return
+  const revision = projectGuard.current()
+  reindexingMaterialId.value = row.materialId
+  try {
+    const res = await materialApi.reindex(row.materialId)
+    ElMessage.success(`已重新提交解析任务 · ${res.taskId}`)
+    if (projectGuard.isCurrent(revision)) emit('refresh-materials')
+  } catch (error) {
+    console.warn('重新索引资料失败', error)
+  } finally {
+    reindexingMaterialId.value = ''
   }
 }
 

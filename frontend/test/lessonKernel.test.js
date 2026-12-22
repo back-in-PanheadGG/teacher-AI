@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { buildCourseStarterInstruction } from '../src/kernel/courseStarter.js'
-import { buildLessonViewModel, computeLocalsDiff, suggestedBreakpoints } from '../src/kernel/lessonKernel.js'
+import {
+  buildLessonViewModel,
+  computeLocalsDiff,
+  resolveArtifactTabs,
+  runnableCodeBlocks,
+  suggestedBreakpoints,
+} from '../src/kernel/lessonKernel.js'
 import { renderMarkdown } from '../src/utils/markdown.js'
 
 test('renders legacy snapshots with numbered sections and fallback quality findings', () => {
@@ -64,4 +70,34 @@ test('course intake includes the chosen experiment and leaves optional blanks ou
   assert.match(message, /单变量对照/)
   assert.doesNotMatch(message, /课堂易错点/)
   assert.equal(buildCourseStarterInstruction({ ...form, durationMinutes: 0 }), '')
+})
+
+test('dynamic code sandbox tab hides when lesson has no runnable code and fallback gate does not warn', () => {
+  const mathSnapshot = {
+    title: '分数大小比较',
+    learningObjectives: ['掌握同分母分数比较', '掌握同分子分数比较'],
+    blocks: [
+      { blockId: 'blk_intro_01', blockType: 'INTRO', title: '分蛋糕', markdownContent: '1/4 与 3/4' },
+      { blockId: 'blk_kp_01', blockType: 'KNOWLEDGE', title: '比较法则', markdownContent: '同分母比分子' },
+      { blockId: 'blk_ex_01', blockType: 'EXERCISE', title: '课堂自测', markdownContent: '选大分数' },
+    ],
+  }
+  assert.equal(runnableCodeBlocks(mathSnapshot).length, 0)
+  const mathTabs = resolveArtifactTabs({ versionNo: 1, codeBlockCount: 0, materialCount: 0 })
+  assert.deepEqual(mathTabs.map((t) => t.key), ['canvas', 'knowledge'])
+
+  const viewModel = buildLessonViewModel(mathSnapshot)
+  const codeGate = viewModel.gateItems.find((item) => item.ruleId === 'CODE_AND_BREAKPOINT_VALID')
+  assert.equal(codeGate?.status, 'PASS')
+
+  const codingSnapshot = {
+    title: '二分查找',
+    blocks: [
+      { blockId: 'blk_code_01', blockType: 'CODE', codePayload: { language: 'python', sourceCode: 'print(1)' } },
+    ],
+  }
+  assert.equal(runnableCodeBlocks(codingSnapshot).length, 1)
+  const codingTabs = resolveArtifactTabs({ versionNo: 2, codeBlockCount: 1, materialCount: 1 })
+  assert.deepEqual(codingTabs.map((t) => t.key), ['canvas', 'sandbox', 'knowledge'])
+  assert.equal(codingTabs[1].badge, 1)
 })

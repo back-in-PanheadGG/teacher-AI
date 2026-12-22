@@ -93,7 +93,8 @@
             <div><dt>课题</dt><dd :class="{ missing: !intent.topic }">{{ intent.topic || '待补充' }}</dd></div>
             <div><dt>授课对象</dt><dd :class="{ missing: !intent.targetAudience }">{{ intent.targetAudience || '待补充' }}</dd></div>
             <div><dt>课时时长</dt><dd :class="{ missing: !intent.durationMinutes }">{{ intent.durationMinutes ? intent.durationMinutes + ' 分钟' : '待补充' }}</dd></div>
-            <div><dt>代码互动</dt><dd>{{ intent.needCodeDemo ? '包含可调试代码块' : '纯讲义模式' }}</dd></div>
+            <div><dt>代码互动</dt><dd>{{ intent.needCodeDemo ? '包含可调试代码块' : '无需代码（纯讲义）' }}</dd></div>
+            <div v-if="intent.needExercise != null"><dt>课堂自测</dt><dd>{{ intent.needExercise ? '包含课堂自测与解析' : '无需课堂自测' }}</dd></div>
             <div v-if="intent.priorKnowledge"><dt>学生起点</dt><dd>{{ intent.priorKnowledge }}</dd></div>
             <div v-if="intent.painPoint"><dt>课堂易错点</dt><dd>{{ intent.painPoint }}</dd></div>
             <div v-if="intent.expectedOutcome"><dt>预期学习成果</dt><dd>{{ intent.expectedOutcome }}</dd></div>
@@ -443,7 +444,18 @@ async function triggerGenerate() {
     }
     await scrollToBottom()
   } catch (error) {
-    if (sessionId.value === id) sessionStatus.value = 'GENERATING'
+    if (sessionId.value === id) {
+      const code = error?.response?.data?.code ?? error?.code
+      if (code === 40903) {
+        sessionStatus.value = 'GENERATING'
+        generating.value = true
+      } else {
+        generating.value = false
+        if (sessionStatus.value === 'GENERATING') {
+          sessionStatus.value = canGenerate.value ? 'READY_TO_GENERATE' : 'COLLECTING'
+        }
+      }
+    }
     console.warn('启动课时编排失败', error)
   }
 }

@@ -3,8 +3,14 @@ package com.teacherai.block3.service;
 import com.teacherai.contract.knowledge.EvidenceChunkDTO;
 import com.teacherai.contract.chat.IntentSnapshotDTO;
 import com.teacherai.contract.lesson.BlockType;
+import com.teacherai.contract.lesson.CodePayloadDTO;
+import com.teacherai.contract.lesson.CodeVariantDTO;
 import com.teacherai.contract.lesson.LessonBlockDTO;
 import com.teacherai.contract.lesson.LessonCandidateDTO;
+import com.teacherai.contract.sandbox.CodePreflightResultDTO;
+import com.teacherai.contract.sandbox.CodePreflightService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -18,13 +24,28 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 区块 3 自身的引用核验：只能引用本次检索返回的 chunkId，且证据存在时必须非空。
- *
- * <p>该检查不依赖区块 4 的实现，避免“结构合法但编造引用”的候选课时进入落库阶段。</p>
+ * 区块 3 自身的引用核验与教学结构/代码沙箱兼容预检：
+ * 只能引用本次检索返回的 chunkId；needCodeDemo=false 时禁止生成任何 CODE 块或 codePayload；
+ * needCodeDemo=true 时执行真实沙箱预检，防止不兼容代码提交成课时版本。
  */
 @Component
 @ConditionalOnProperty(name = "teacherai.mock.block3-chat", havingValue = "false", matchIfMissing = false)
 public class LessonCandidateValidator {
+
+    private final CodePreflightService codePreflightService;
+
+    public LessonCandidateValidator() {
+        this((CodePreflightService) null);
+    }
+
+    @Autowired
+    public LessonCandidateValidator(ObjectProvider<CodePreflightService> codePreflightServiceProvider) {
+        this(codePreflightServiceProvider == null ? null : codePreflightServiceProvider.getIfAvailable());
+    }
+
+    public LessonCandidateValidator(CodePreflightService codePreflightService) {
+        this.codePreflightService = codePreflightService;
+    }
 
     /**
      * 清洗模型给的 chunkId 首尾空白并去重，让后续校验、修复 Prompt 与区块 4 落库使用同一份标识。
@@ -77,6 +98,7 @@ public class LessonCandidateValidator {
         boolean hasIntro = false;
         boolean hasSummary = false;
         boolean hasCode = false;
+        boolean hasCodePayload = false;
         boolean hasExercise = false;
         for (int i = 0; i < blocks.size(); i++) {
             LessonBlockDTO block = blocks.get(i);
@@ -91,7 +113,15 @@ public class LessonCandidateValidator {
             hasIntro |= block.blockType() == BlockType.INTRO;
             hasSummary |= block.blockType() == BlockType.SUMMARY;
             hasCode |= block.blockType() == BlockType.CODE;
+            hasCodePayload |= block.codePayload() != null;
             hasExercise |= block.blockType() == BlockType.EXERCISE;
+
+            if (block.blockType() != BlockType.CODE && block.codePayload() != null) {
+                errors.add("非 CODE 块 " + blockLabel(block, i) + " 不得携带 codePayload");
+            }
+            if (block.blockType() == BlockType.CODE && (intent == null || intent.needCodeDemo())) {
+                errors.addAll(preflightCodeBlock(block, i));
+            }
         }
 
         if (!hasIntro) {
@@ -105,14 +135,54 @@ public class LessonCandidateValidator {
                 if (!hasCode) {
                     errors.add("needCodeDemo=true 时至少需要包含一个 CODE 互动代码块");
                 }
-                if (!hasExercise) {
+                if (!hasExercise && !Boolean.FALSE.equals(intent.needExercise())) {
                     errors.add("needCodeDemo=true 时至少需要包含一个 EXERCISE 练习块");
                 }
-            } else if (hasCode) {
-                errors.add("needCodeDemo=false 时不得包含 CODE 块");
+            } else {
+                if (hasCode) {
+                    errors.add("needCodeDemo=false 时不得包含 CODE 块");
+                }
+                if (hasCodePayload) {
+                    errors.add("needCodeDemo=false 时任何块均不得包含 codePayload");
+                }
+            }
+            if (Boolean.TRUE.equals(intent.needExercise()) && !hasExercise) {
+                errors.add("教师已明确要求课堂自测/练习（needExercise=true），至少需要包含一个完整 EXERCISE 块");
             }
         }
         return List.copyOf(errors);
+    }
+
+    private List<String> preflightCodeBlock(LessonBlockDTO block, int index) {
+        if (codePreflightService == null || block.codePayload() == null) {
+            return List.of();
+        }
+        CodePayloadDTO payload = block.codePayload();
+        String label = blockLabel(block, index);
+        List<String> issues = new ArrayList<>();
+        String lang = payload.language();
+        if (payload.sourceCode() != null && !payload.sourceCode().isBlank()) {
+            CodePreflightResultDTO res = codePreflightService.preflight(lang, payload.sourceCode());
+            if (res != null && !res.valid()) {
+                issues.add("CODE 块 " + label + " 基准代码未通过沙箱兼容性预检：" + res.message()
+                        + "（请改用沙箱支持的基础 Python 教学语句，不使用 import、open/eval/exec/input、装饰器或非法双下划线属性）");
+            }
+        }
+        if (payload.variants() != null) {
+            for (int v = 0; v < payload.variants().size(); v++) {
+                CodeVariantDTO variant = payload.variants().get(v);
+                if (variant == null || variant.sourceCode() == null || variant.sourceCode().isBlank()) {
+                    continue;
+                }
+                CodePreflightResultDTO res = codePreflightService.preflight(lang, variant.sourceCode());
+                if (res != null && !res.valid()) {
+                    String variantName = (variant.label() != null && !variant.label().isBlank())
+                            ? variant.label() : "变体" + (v + 1);
+                    issues.add("CODE 块 " + label + " 的变体「" + variantName + "」未通过沙箱兼容性预检：" + res.message());
+                }
+            }
+        }
+        return issues;
     }
 
     public List<String> citationErrors(LessonCandidateDTO candidate, List<EvidenceChunkDTO> evidence) {

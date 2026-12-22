@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { classifyHttpError } from './errorClassifier'
 
 const http = axios.create({
   baseURL: '/api',
@@ -23,32 +24,39 @@ http.interceptors.response.use(
       if (payload.code === 0) {
         return payload.data
       }
-      handleErrorCode(payload.code, payload.message, payload.traceId, payload.data)
-      return Promise.reject(Object.assign(new Error(payload.message || '请求失败'), payload))
+      handleErrorCode(payload.code, payload.message, payload.traceId)
+      return Promise.reject(Object.assign(new Error(payload.message || '请求失败'), payload, {
+        errorCategory: 'BUSINESS',
+        userMessage: payload.message || '请求失败',
+      }))
     }
     return payload
   },
   (error) => {
-    const status = error.response?.status
-    const body = error.response?.data
-    const code = body?.code ?? status ?? 50000
-    const message = body?.message || error.message || '网络异常'
-    const traceId = body?.traceId
+    const info = classifyHttpError(error)
+    error.errorCategory = info.category
+    error.userMessage = info.message
 
-    if (status === 409 || code === 40901) {
+    if (info.silent) {
+      return Promise.reject(error)
+    }
+
+    if (info.category === 'CONFLICT') {
       ElMessageBox.alert(
-        `${message}\n\n请点击“刷新版本列表”获取最新课时版本后再提交修改。`,
-        '版本冲突 (409)',
+        `${info.message}\n\n请点击“刷新版本列表”获取最新课时版本后再提交修改。`,
+        info.title,
         { type: 'warning', confirmButtonText: '知道了' },
       )
-    } else if (status >= 500 || code >= 50000) {
+    } else if (info.category === 'SERVER') {
       ElMessageBox.alert(
-        `${message}${traceId ? `\nTraceId: ${traceId}` : ''}`,
-        '服务端异常 (500)',
+        `${info.message}${info.traceId ? `\nTraceId: ${info.traceId}` : ''}`,
+        info.title,
         { type: 'error', confirmButtonText: '确定' },
       )
+    } else if (info.category === 'OFFLINE' || info.category === 'NETWORK' || info.category === 'TIMEOUT') {
+      ElMessage.error(`${info.title}：${info.message}`)
     } else {
-      handleErrorCode(code, message, traceId)
+      handleErrorCode(info.code, info.message, info.traceId)
     }
     return Promise.reject(error)
   },

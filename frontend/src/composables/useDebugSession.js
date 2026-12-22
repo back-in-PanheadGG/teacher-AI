@@ -99,11 +99,18 @@ export function useDebugSession(getContext) {
     } catch (error) {
       if (guard.isCurrent(revision)) {
         await stopAndCloseDebug()
-        if (error.response?.data?.data?.runtimeAvailable === false) {
+        const body = error?.response?.data
+        const detail = body?.data
+        if (detail?.runtimeAvailable === false) {
           debugStatus.value = 'UNAVAILABLE'
           debugLastMsg.value = 'Python 不可用，当前仅可查看代码。请检查解释器配置后重新加载。'
         } else {
-          debugLastMsg.value = '沙箱启动失败，请检查代码或重试。'
+          const isBlocked = body?.code === 40301 || error?.response?.status === 403
+          debugStatus.value = isBlocked ? 'BLOCKED' : 'ERROR'
+          const reason = body?.message || error?.userMessage || error?.message
+          debugLastMsg.value = reason
+            ? `沙箱启动被拒绝：${reason}`
+            : '沙箱启动失败，请检查代码或重试。'
         }
       }
       console.warn('启动代码沙箱失败', error)

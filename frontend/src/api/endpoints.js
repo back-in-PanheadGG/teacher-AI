@@ -61,6 +61,7 @@ export const materialApi = {
   },
   chunks: (materialId, page = 0, size = 20) =>
     http.get(`/materials/${materialId}/chunks`, { params: { page, size } }),
+  reindex: (materialId) => http.post(`/materials/${materialId}/reindex`),
   remove: (materialId) => http.delete(`/materials/${materialId}`),
 }
 

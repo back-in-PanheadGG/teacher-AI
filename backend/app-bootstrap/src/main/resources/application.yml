@@ -60,9 +60,23 @@ app:
     vision-model: ${AI_VISION_MODEL:gpt-4o-mini}
     asr-model: ${AI_ASR_MODEL:whisper-1}
     connect-timeout-ms: 5000
-    read-timeout-ms: 60000
+    read-timeout-ms: 120000
     max-retries: 2
+    structured-max-tokens: 4096
+    lesson-max-tokens: 8192
+    intent-max-tokens: 2048
+    patch-max-tokens: 4096
+    use-json-object-response-format: true
+    structured-max-retries: 2
     mock-embedding-dim: 128
+    embedding:
+      provider: ${AI_EMBEDDING_PROVIDER:auto}
+      base-url: ${AI_EMBEDDING_BASE_URL:}
+      api-key: ${AI_EMBEDDING_API_KEY:}
+      model: ${AI_EMBEDDING_MODEL:text-embedding-3-small}
+      local-dimension: ${AI_EMBEDDING_LOCAL_DIM:256}
+      connect-timeout-ms: 5000
+      read-timeout-ms: 30000
   infra:
     default-teacher-id: teacher-demo-01
     require-auth-header: false
