@@ -40,6 +40,18 @@
       <artifactId>block5-code-sandbox</artifactId>
     </dependency>
     <dependency>
+      <groupId>com.teacherai</groupId>
+      <artifactId>block6-course-lecture</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.teacherai</groupId>
+      <artifactId>block7-realtime-qa</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.teacherai</groupId>
+      <artifactId>block8-adaptive-learning</artifactId>
+    </dependency>
+    <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-webmvc</artifactId>
     </dependency>

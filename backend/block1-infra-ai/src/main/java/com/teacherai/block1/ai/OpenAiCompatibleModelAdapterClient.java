@@ -28,9 +28,17 @@ import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -41,6 +49,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -64,6 +77,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     private final ModelLogService modelLogService;
     private final ObjectMapper objectMapper;
     private final RestClient chatRestClient;
+    private final HttpClient streamClient;
     private final RestClient embeddingRestClient;
     private final LocalTextEmbeddingEngine localEmbeddingEngine;
 
@@ -83,6 +97,9 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         this.modelLogService = modelLogService;
         this.objectMapper = objectMapper;
         this.chatRestClient = chatRestClient;
+        this.streamClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(aiProperties.getConnectTimeoutMs()))
+                .build();
         this.embeddingRestClient = embeddingRestClient;
         this.localEmbeddingEngine = new LocalTextEmbeddingEngine(aiProperties.getEmbedding().getLocalDimension());
     }
@@ -92,13 +109,15 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         factory.setConnectTimeout(Duration.ofMillis(aiProperties.getConnectTimeoutMs()));
         factory.setReadTimeout(Duration.ofMillis(aiProperties.getReadTimeoutMs()));
 
-        String baseUrl = aiProperties.getBaseUrl() == null
-                ? "https://api.openai.com/v1"
-                : aiProperties.getBaseUrl().replaceAll("/+$", "");
         return RestClient.builder()
-                .baseUrl(baseUrl)
+                .baseUrl(chatBaseUrl(aiProperties))
                 .requestFactory(factory)
                 .build();
+    }
+
+    private static String chatBaseUrl(AiProperties properties) {
+        return properties.getBaseUrl() == null ? "https://api.openai.com/v1"
+                : properties.getBaseUrl().replaceAll("/+$", "");
     }
 
     private static RestClient buildEmbeddingClient(AiProperties aiProperties) {
@@ -120,6 +139,102 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     @Override
     public String chat(ChatRequest req) {
         return invokeChatCompletion(req, false).content();
+    }
+
+    @Override
+    public String streamChat(ChatRequest request, Consumer<String> onDelta) {
+        String model = chatModel(request);
+        String scene = request.scene() == null || request.scene().isBlank() ? "STREAM_CHAT" : request.scene();
+        try {
+            return executeAudited(request.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED,
+                    "流式对话失败", () -> {
+                Map<String, Object> body = chatBody(request, model);
+                body.put("stream", true);
+                String content = readStream(body, onDelta);
+                if (content.isEmpty()) {
+                    throw new StreamUnavailableException("流式响应无内容");
+                }
+                return new AuditedResult<>(content, estimateTokens(body.get("messages").toString()));
+            });
+        } catch (StreamUnavailableException ex) {
+            return ModelAdapterClient.super.streamChat(request, onDelta);
+        }
+    }
+
+    private static final class StreamUnavailableException extends BusinessException {
+        StreamUnavailableException(String message) {
+            super(ErrorCode.MODEL_CALL_FAILED, message);
+        }
+    }
+
+    private String readStream(Map<String, Object> body, Consumer<String> onDelta) {
+        int timeout = aiProperties.getReadTimeoutMs();
+        HttpRequest request;
+        try {
+            request = HttpRequest.newBuilder(URI.create(chatBaseUrl(aiProperties) + "/chat/completions"))
+                    .timeout(Duration.ofMillis(timeout))
+                    .header(HttpHeaders.AUTHORIZATION, bearerHeader())
+                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                    .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE)
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(objectMapper.writeValueAsBytes(body)))
+                    .build();
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式请求配置无效");
+        }
+
+        StringBuilder output = new StringBuilder();
+        try {
+            HttpResponse<InputStream> response = streamClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            // JDK 21 的请求超时只覆盖到响应头，逐行读取还需要独立的超时控制。
+            try (var reader = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
+                 var input = response.body()) {
+                if (response.statusCode() / 100 != 2) {
+                    throw new StreamUnavailableException("流式接口返回 HTTP " + response.statusCode());
+                }
+                var lines = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+                while (true) {
+                    String line = reader.submit(lines::readLine).get(timeout, TimeUnit.MILLISECONDS);
+                    if (line == null) {
+                        break;
+                    }
+                    if (!line.startsWith("data:")) {
+                        continue;
+                    }
+                    String data = line.substring(5).trim();
+                    if ("[DONE]".equals(data)) {
+                        break;
+                    }
+                    if (data.isEmpty()) {
+                        continue;
+                    }
+                    JsonNode event;
+                    try {
+                        event = objectMapper.readTree(data);
+                    } catch (tools.jackson.core.JacksonException ex) {
+                        // 解析异常可能包含上游原文，不能直接写入审计日志。
+                        throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式事件 JSON 格式无效");
+                    }
+                    if (event.hasNonNull("error")) {
+                        throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式接口返回错误事件");
+                    }
+                    String delta = event.path("choices").path(0).path("delta").path("content").asString("");
+                    if (!delta.isEmpty()) {
+                        output.append(delta);
+                        if (onDelta != null) {
+                            onDelta.accept(delta);
+                        }
+                    }
+                }
+            }
+            return output.toString();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式请求中断", ex);
+        } catch (HttpTimeoutException | TimeoutException ex) {
+            throw new BusinessException(ErrorCode.MODEL_OR_SANDBOX_TIMEOUT, "流式请求超时", ex);
+        } catch (IOException | ExecutionException ex) {
+            throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式请求读取失败", ex);
+        }
     }
 
     @Override
@@ -409,10 +524,11 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         }
     }
 
-    private ChatCompletionResult invokeChatCompletion(ChatRequest req, boolean jsonObjectMode) {
-        String model = (req.model() != null && !req.model().isBlank()) ? req.model() : aiProperties.getChatModel();
-        String scene = req.scene() == null ? "CHAT" : req.scene();
+    private String chatModel(ChatRequest req) {
+        return (req.model() != null && !req.model().isBlank()) ? req.model() : aiProperties.getChatModel();
+    }
 
+    private Map<String, Object> chatBody(ChatRequest req, String model) {
         List<Map<String, Object>> messages = new ArrayList<>();
         if (req.systemPrompt() != null && !req.systemPrompt().isBlank()) {
             messages.add(Map.of("role", "system", "content", req.systemPrompt()));
@@ -430,6 +546,13 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         if (req.maxTokens() != null) {
             body.put("max_tokens", req.maxTokens());
         }
+        return body;
+    }
+
+    private ChatCompletionResult invokeChatCompletion(ChatRequest req, boolean jsonObjectMode) {
+        String model = chatModel(req);
+        String scene = req.scene() == null ? "CHAT" : req.scene();
+        Map<String, Object> body = chatBody(req, model);
         if (jsonObjectMode) {
             body.put("response_format", Map.of("type", "json_object"));
         }
@@ -440,7 +563,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
             JsonNode firstChoice = root.path("choices").path(0);
             String content = firstChoice.path("message").path("content").asString("");
             String finishReason = firstChoice.path("finish_reason").asString("unknown");
-            int promptTokens = root.path("usage").path("prompt_tokens").asInt(estimateTokens(messages.toString()));
+            int promptTokens = root.path("usage").path("prompt_tokens").asInt(estimateTokens(body.get("messages").toString()));
             int completionTokens = root.path("usage").path("completion_tokens").asInt(estimateTokens(content));
             return new AuditedResult<>(
                     new ChatCompletionResult(content, finishReason, promptTokens, completionTokens, jsonObjectMode),
@@ -703,11 +826,17 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                     backoffMs *= 2;
                     continue;
                 }
+                String key = aiProperties.getApiKey();
+                String responseBody = ex.getResponseBodyAsString();
+                if (key != null && !key.isBlank() && responseBody.contains(key)) {
+                    throw new BusinessException(status == 504 ? ErrorCode.MODEL_OR_SANDBOX_TIMEOUT : ErrorCode.MODEL_CALL_FAILED,
+                            "大模型接口返回 HTTP " + status);
+                }
                 if (status == 504) {
                     throw new BusinessException(ErrorCode.MODEL_OR_SANDBOX_TIMEOUT, "大模型服务网关超时 (504)", ex);
                 }
                 throw new BusinessException(ErrorCode.MODEL_CALL_FAILED,
-                        "大模型接口返回 HTTP " + status + ": " + ex.getResponseBodyAsString(), ex);
+                        "大模型接口返回 HTTP " + status + ": " + responseBody, ex);
             } catch (ResourceAccessException ex) {
                 boolean isTimeout = ex.getCause() instanceof SocketTimeoutException
                         || (ex.getMessage() != null && ex.getMessage().toLowerCase(Locale.ROOT).contains("timed out"));

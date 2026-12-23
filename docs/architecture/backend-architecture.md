@@ -1,159 +1,119 @@
-# Teacher-AI 后端架构设计与代码讲解指南
+# Teacher-AI 九区块架构设计与代码讲解指南（A12 互动智课版）
 
-> 本文档面向 **小组分工开发** 与 **课程答辩看代码现场讲解**，将 7 模块 Maven 工程的物理边界、分层职责、核心业务链路与演示走查路线浓缩在一页。
+> 本文档面向 **九区块模块化开发** 与 **服创大赛 A12《基于泛雅平台的 AI 互动智课生成与实时问答系统》答辩走查**，完整呈现 10 个后端 Maven 子模块（`common-contract` + `block1~8` + `app-bootstrap`）与 Block 9 前端独立学生端的物理边界、跨模块契约矩阵、八态学习状态机及泛雅平台集成架构。
 
 ---
 
-## 一、总体架构与 7 模块物理隔离
+## 一、总体架构与九区块物理隔离
 
-后端采用 **Spring Boot 4.2 + JDK 21 + Maven 多模块物理隔离（Modular Monolith）** 架构：
-- **编译期硬隔离**：`block1 ~ block5` 在各自的 `pom.xml` 中 **只允许依赖 `common-contract`**，彼此之间不可互相引用内部类（`Controller / Service / Entity / Repository`）。
-- **运行期统一装配**：`app-bootstrap` 是唯一可执行启动模块，通过 `teacherai.mock.*` 开关决定每个区块加载真实实现还是 Mock 实现，支持 5 位组员零阻塞并行联调。
-- **自动化架构守护**：`app-bootstrap` 内置 `ArchitectureGuardrailTest`，每次执行 `mvn test` 自动扫描全仓库源码校验跨模块引用与分模块数据库表前缀。
+后端采用 **Spring Boot 4.2 + JDK 21 + Maven 多模块物理隔离（Modular Monolith）** 架构，前端采用 **Vue 3 + Vite 8 + Element Plus** 双角色空间架构：
+- **编译期硬隔离**：`block1 ~ block8` 在各自的 `pom.xml` 中 **仅允许依赖 `common-contract`**，彼此之间严禁引用内部实现类（`Controller / Service / Entity / Repository`），且依赖关系严格构成无环有向图（DAG）。
+- **数据库表前缀硬隔离**：每个后端区块独立管理自身数据表，严禁跨模块执行 SQL JOIN：`sys_`（Block 1）、`kb_`（Block 2）、`chat_`（Block 3）、`lesson_`（Block 4）、`sandbox_`（Block 5）、`lecture_`（Block 6）、`qa_`（Block 7）、`learn_`（Block 8）。
+- **自动化架构守卫**：`app-bootstrap` 内置 `ArchitectureGuardrailTest`，每次 `mvn test` 自动扫描全部 `block1 ~ block8` 源码导入与全部 JPA `@Entity` 表前缀。
+- **前端双空间解耦（Block 9）**：默认 `#/teacher` 保留原有三栏教师备课工作台；`frontend/src/student/` 承载独立学生选课门户（`#/student`）、AI 互动听课室（`#/student/course/:id`）与超星泛雅嵌入式页面（`#/embed/fanya/:id`）。
 
 ```mermaid
 flowchart TB
-    FE["Frontend (Vue 3 + Element Plus 三栏工作台)"]
+    FE_T["教师备课工作台 (#/teacher)\n含 ScriptPublishView 脚本发布"]
+    FE_S["Block 9: 独立学生端 (#/student, #/embed/fanya)\n选课 / 语音讲授 / 实时打断 / 自适应补讲 / 掌握度"]
 
     subgraph BOOT["app-bootstrap（唯一启动与聚合入口 / Swagger 聚合）"]
         APP["TeacherAiApplication + application.yml"]
     end
 
     subgraph CONTRACT["common-contract（零业务依赖 · 跨模块唯一通信契约）"]
-        C_COMMON["common: ApiResponse / ErrorCode / ProjectOwnershipChecker"]
-        C_MODEL["model: ModelAdapterClient"]
-        C_TASK["task: TaskEventPublisher"]
-        C_KB["knowledge: KnowledgeRetrievalService"]
-        C_LESSON["lesson: LessonVersionService / LessonCodeQueryService"]
-        C_CHAT["chat & sandbox: 会话 / 意图 / 调试协议 DTO"]
+        C1["common & tts & model & task:\nActorContext / TtsService / ModelAdapterClient(streamChat) / TaskEventPublisher"]
+        C2["knowledge & lesson:\nKnowledgeRetrievalService / LessonVersionService / LessonSnapshotQueryService / LessonCodeQueryService"]
+        C3["lecture & qa & learning:\nPublishedCourseQueryService / StudentQaQueryService / LearningState(8态)"]
     end
 
-    subgraph BLOCKS["五区块物理隔离（各区块仅依赖 common-contract）"]
-        B1["block1-infra-ai\n(表前缀 sys_)\nweb / project / task / ai / system"]
-        B2["block2-knowledge-rag\n(表前缀 kb_)\n多格式解析 + 滑动窗口切片 + 混合 RAG"]
-        B3["block3-orchestration\n(表前缀 chat_)\n多轮对话状态机 + 四阶段教学编排"]
-        B4["block4-lesson-export\n(表前缀 lesson_)\n不可变版本快照 + 409 冲突 + 多格式导出"]
-        B5["block5-code-sandbox\n(表前缀 sandbox_)\n统一调试协议 + 可演进隔离沙箱"]
+    subgraph TEACHER_BLOCKS["Block 1~5：基础底座与教师备课链路"]
+        B1["block1-infra-ai (sys_)\n角色与泛雅鉴权 / SSE总线 / DeepSeek流式 / TTS适配与缓存"]
+        B2["block2-knowledge-rag (kb_)\nPDF/PPTX/DOCX/Text解析 + 滑动窗口切片 + 混合RAG"]
+        B3["block3-orchestration (chat_)\n教师多轮备课意图 + 学科感知编排"]
+        B4["block4-lesson-export (lesson_)\n不可变快照 + 乐观锁 + HTML/PPTX/DOCX导出"]
+        B5["block5-code-sandbox (sandbox_)\n受限Python断点沙箱 + 师生隔离与发布态校验"]
     end
 
-    FE -->|"REST / SSE (X-Teacher-Id, X-Trace-Id)"| BOOT
-    BOOT --> B1 & B2 & B3 & B4 & B5
-    B1 -.实现.-> C_COMMON & C_MODEL & C_TASK
-    B2 -.实现.-> C_KB
-    B2 -.调用.-> C_COMMON & C_MODEL & C_TASK
-    B3 -.调用.-> C_COMMON & C_MODEL & C_TASK & C_KB & C_LESSON
-    B4 -.实现.-> C_LESSON
-    B4 -.调用.-> C_COMMON & C_MODEL & C_TASK
-    B5 -.调用.-> C_LESSON
+    subgraph STUDENT_BLOCKS["Block 6~8：智课发布、实时答疑与自适应学习链路"]
+        B6["block6-course-lecture (lecture_)\n结构化讲授脚本 + 版本锁定发布 + 泛雅集成API"]
+        B7["block7-realtime-qa (qa_)\n学生隔离多轮答疑 + SSE流式 + 真实证据防幻觉"]
+        B8["block8-adaptive-learning (learn_)\n8态学习状态机 + 理解评估 + 补讲小测 + 精准续接 + 掌握度"]
+    end
+
+    FE_T -->|"X-Teacher-Id"| BOOT
+    FE_S -->|"X-Role: STUDENT / X-Student-Id / X-Fanya-*"| BOOT
+    BOOT --> B1 & B2 & B3 & B4 & B5 & B6 & B7 & B8
+    B1 -.实现.-> C1
+    B2 -.实现.-> C2
+    B4 -.实现.-> C2
+    B6 -.实现.-> C3
+    B7 -.实现.-> C3
+    B6 -.调用.-> C1 & C2
+    B7 -.调用.-> C1 & C2 & C3
+    B8 -.调用.-> C1 & C2 & C3
+    B5 -.调用.-> C1 & C2 & C3
 ```
 
 ---
 
-## 二、跨模块契约依赖矩阵（答辩必看）
+## 二、跨模块契约依赖矩阵（九区块全集）
 
 | 契约接口（`common-contract`） | 提供方模块 | 调用方模块 | 职责说明 |
 | --- | --- | --- | --- |
-| `ProjectOwnershipChecker` | `block1-infra-ai` (`project.ProjectService`) | `block1 / 2 / 3 / 4` | 校验项目存在且归属当前教师（40401 / 40300） |
-| `TaskEventPublisher` | `block1-infra-ai` (`task.TaskEventService`) | `block2 / 3 / 4` | 统一异步任务状态机落库 + 事务提交后 SSE 广播 |
-| `ModelAdapterClient` | `block1-infra-ai` (`ai.*`) | `block2 / 3 / 4` | 统一大模型对话、结构化输出、向量化、ASR 与视觉理解 |
-| `KnowledgeRetrievalService` | `block2-knowledge-rag` (`service` / `mock`) | `block3`（及 `block4` 核验） | 绑定资料范围的混合 RAG 检索与 `chunkId` 真实性核验 |
-| `LessonVersionService` | `block4-lesson-export` (`service` / `mock`) | `block3` | 候选课时多维规则校验与不可变快照提交渲染 |
-| `LessonCodeQueryService` | `block4-lesson-export` (`service` / `mock`) | `block5` | 只读拉取某版本内的代码块源码与语言（防越权修改） |
+| `ProjectOwnershipChecker` | `block1-infra-ai` | `block1/2/3/4/6` | 教师项目归属校验（40401/40300）及只读项目元信息查询 |
+| `ActorContextProvider` | `block1-infra-ai` | `block5/6/7/8` | 统一解析教师/学生/泛雅平台身份上下文（含可选 HMAC-SHA256 验签） |
+| `TaskEventPublisher` | `block1-infra-ai` | `block2/3/4/6` | 统一异步任务状态机落库与事务提交后 SSE 广播 |
+| `ModelAdapterClient` | `block1-infra-ai` | `block2/3/4/6/7/8` | DeepSeek 同步对话、结构化 JSON、**SSE 真流式 `streamChat`**、向量化与转写 |
+| `TtsService` / `TtsProvider` | `block1-infra-ai` | `block1/6` | 可配置真实语音合成（OpenAI 兼容 / Azure Neural）+ SHA-256 分段磁盘缓存 + 未配置诚实降级 |
+| `KnowledgeRetrievalService` | `block2-knowledge-rag` | `block3/4/6/7` | 混合 RAG 证据检索（含页码/幻灯片定位）与 `chunkId` 真伪白名单校验 |
+| `LessonVersionService` | `block4-lesson-export` | `block3` | 候选课时质量门禁校验、不可变快照提交与多格式导出 |
+| `LessonSnapshotQueryService` | `block4-lesson-export` | `block6/7/8` | 跨角色只读读取锁定版本的不可变 `LessonSnapshotDTO` |
+| `LessonCodeQueryService` | `block4-lesson-export` | `block5` | 只读拉取代码块源码、推荐断点与实验变体 |
+| `PublishedCourseQueryService` | `block6-course-lecture` | `block5/7/8` | 查询已发布智课、锁定脚本与编程沙箱开放策略（非编程课恒禁） |
+| `StudentQaQueryService` | `block7-realtime-qa` | `block8` | 读取学生独立隔离的近期多轮答疑与知识点打断次数（无循环依赖） |
 
 ---
 
-## 三、核心模块内部分层规范
-
-### 3.1 `block1-infra-ai`：按“五大能力子域”组织
-
-```text
-com.teacherai.block1
-├── web/          # HTTP 横切治理四件套：TraceIdFilter → TeacherAuthInterceptor → ApiResponseTraceAdvice → GlobalExceptionHandler
-├── project/      # 备课项目与多租户归属校验（sys_project）+ DemoProjectInitializer
-├── task/         # 异步任务状态机（sys_async_task）+ 线程安全 SseHub（CAS 上限 + 25s 心跳 + afterCommit 广播）
-├── ai/           # 统一大模型中台（OpenAiCompatibleModelAdapterClient / JsonPayloadCleaner / AudioTranscribe / sys_model_log）
-│   └── mock/     # MockModelAdapterClient（app.ai.mock=true 时离线保底）
-└── system/       # 系统运行态观测与 Mock 开关总控（SystemController / SystemInfoDTO / MockFlagsProperties / InfraProperties）
-```
-
-**HTTP 横切治理流水线**（所有 5 个区块的 REST 请求均自动享受，无需业务模块重复编写模板代码）：
+## 三、自适应学习八态状态机（Block 8 核心）
 
 ```mermaid
-flowchart LR
-    REQ["HTTP 请求"] --> F1["1. TraceIdFilter\n生成/透传 X-Trace-Id 写入 MDC"]
-    F1 --> F2["2. TeacherAuthInterceptor\n解析 X-Teacher-Id / Bearer / ?teacherId\n写入 TeacherContext ThreadLocal"]
-    F2 --> CTRL["3. Block1~5 Controller\n只写 ApiResponse.ok(data)"]
-    CTRL -->|正常返回| A1["4a. ApiResponseTraceAdvice\nResponseBodyAdvice 自动补齐 traceId"]
-    CTRL -->|抛出异常| A2["4b. GlobalExceptionHandler\n统一收敛为标准错误码 + 安全文案 + traceId"]
-    A1 & A2 --> RESP["标准 JSON 响应 + X-Trace-Id 响应头"]
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> PLAYING: 开始讲授
+    PLAYING --> PAUSED: 暂停 / 切段
+    PAUSED --> PLAYING: 继续
+    PLAYING --> ANSWERING: 实时打断 (锁定原始 resumeAnchor)
+    PAUSED --> ANSWERING: 暂停态提问
+    ANSWERING --> ASSESSING: 提交理解度评估
+    ASSESSING --> RESUMING: UNDERSTOOD / SKIP
+    ASSESSING --> SUPPLEMENTING: PARTIAL (举例简化) / NOT_UNDERSTOOD (前置知识+互动小测)
+    SUPPLEMENTING --> ANSWERING: 继续追问 (严守原始 resumeAnchor 不覆盖)
+    SUPPLEMENTING --> ASSESSING: 再次反馈
+    SUPPLEMENTING --> RESUMING: 小测通过 / 达2轮补讲上限护栏 / 主动跳过
+    RESUMING --> PLAYING: 播报自然衔接过渡语 + 精确恢复原段原句位置
+    PLAYING --> COMPLETED: 全部讲授段完成
 ```
 
-### 3.2 `block2-knowledge-rag`：完整 RAG 流水线分层
-
-```text
-com.teacherai.block2
-├── config/       # KnowledgeProperties + KnowledgeRagConfiguration（有界线程池）+ @ConditionalOnRealKnowledgeRag
-├── controller/   # MaterialController（薄入口 + 主线程归属校验）
-├── service/      # MaterialService（秒传去重/事务后投递）+ MaterialStorageService + SlidingWindowChunker + KnowledgeRetrievalServiceImpl
-├── worker/       # MaterialParseWorker（异步状态机：PENDING → PARSING → READY / FAILED）
-├── parser/       # 策略模式：MaterialParserRegistry + PDF/PPTX/DOCX/Text/Media 五大解析器 + SourceLocator 统一锚点
-├── index/        # 本地向量索引层：VectorIndexService（批量 embed + 细粒度加锁懒加载）+ QueryTerms（中文二元组关键词通道）
-├── repository/   # KbMaterialRepository / KbChunkRepository + Entity（表前缀 kb_）
-└── mock/         # MockMaterialController + MockKnowledgeRetrievalService（Mock 模式下与真实链路完全互斥）
-```
-
-### 3.3 `block3 / block4 / block5`：标准分层与可演进抽象
-
-- **`block3-orchestration`**：`Controller`（薄入口）→ `SessionService`（多轮意图状态机）→ `LessonOrchestrator`（有界线程池四阶段编排），预留 `controller / service / state / repository` 供真实实现落位。
-- **`block4-lesson-export`**：`Controller`（薄入口 + 归属校验）→ `VersionService`（不可变快照 + 40901 乐观锁 + 无损块级补丁 + 只读代码块查询）→ `Validator`（规则校验）+ `HtmlRenderer`（HTML 预览），预留 `validator / render / repository` 供 Apache POI 导出落位。
-- **`block5-code-sandbox`**：新增 `DebugRuntimeAdapter` 策略抽象接口，上层调试网关与底层执行内核（`MockStepRuntime` / `PythonBdbSandboxRuntime` / `DockerSandboxRuntime`）彻底解耦。
+**并发与抗错机制**：
+1. 服务端 `learn_session.state_version` 通过条件 SQL `UPDATE` 实施数据库级乐观并发锁，陈旧请求返回 `40904 LEARNING_STATE_CONFLICT`。
+2. 前端 `useNarrationPlayer` 维护单调 `playbackEpoch`、`useStudentSession` 维护请求序号与 `isStaleStateUpdate`，彻底阻止过期 SSE 块、陈旧 TTS 音频或慢响应覆盖最新状态。
+3. 原始 `resumeAnchor` 仅在首次打断时写入，经历任意轮次追问、补讲和小测均不被覆写，确保续接精确回到原讲授位置。
 
 ---
 
-## 四、主业务编排时序图（一键生成课时闭环）
+## 四、泛雅平台轻量化集成架构
 
-```mermaid
-sequenceDiagram
-    actor Teacher as 教师工作台
-    participant B3 as Block3 编排引擎
-    participant B1T as Block1 任务/SSE总线
-    participant B2 as Block2 RAG 检索
-    participant B1A as Block1 AI 中台
-    participant B4 as Block4 版本与渲染
-
-    Teacher->>B3: POST /api/sessions/{id}/generate
-    B3->>B1T: createTask(GENERATE, 0%)
-    B1T-->>Teacher: SSE task_update (PENDING, afterCommit)
-    B3-->>Teacher: 立即返回 {taskId, snapshotId}
-
-    B3->>B2: searchEvidence(projectId, topic, boundMaterialIds)
-    B2-->>B3: Top-K EvidenceChunkDTO（带 P.x / Slide x 锚点）
-    B3->>B1T: updateProgress(20%, 证据检索完成)
-
-    B3->>B1A: generateStructured(意图 + 证据, LessonCandidateDTO)
-    B1A-->>B3: 清洗 JSON 并反序列化为候选课时
-    B3->>B1T: updateProgress(50%, 候选草稿已生成)
-
-    B3->>B4: validateCandidate(candidate)
-    B4-->>B3: ValidationResultDTO + 引用白名单核验
-    B3->>B1T: updateProgress(75%, 校验通过)
-
-    B3->>B4: commitAndRenderHtml(projectId, candidate)
-    B4-->>B3: 不可变版本 v1 + previewUrl
-    B3->>B1T: updateProgress(100%, SUCCEEDED, {versionId, previewUrl})
-    B1T-->>Teacher: SSE task_update (100% 完成，刷新教案画布)
-```
+- **嵌入式入口**：`/#/embed/fanya/{publicationId}?fanyaUserId=...&fanyaCourseId=...` 自动进入沉浸嵌入模式，隐藏冗余顶栏，基于 CSS `@container` 与 `100dvh` 同时适配泛雅 PC Web `<iframe>` 与学习通移动端。
+- **身份对接**：支持 `X-Fanya-User-Id`、`X-Fanya-Role`、`X-Fanya-Course-Id` 及生产级 `X-Fanya-Timestamp` + `X-Fanya-Signature`（HMAC-SHA256 防篡改与防重放）。
+- **标准化异步 API**：通过 `/api/fanya/capabilities`、`/api/fanya/courses/{id}/embed-config`、`/api/fanya/courses/{id}/script-async`、`POST /api/projects/{id}/materials` 与 `GET /api/tasks/{taskId}` 形成标准异步回调/轮询集成规范。
 
 ---
 
-## 五、5 分钟看代码现场讲解路线图（答辩脚本）
+## 五、分模块文档与数据库脚本索引
 
-建议答辩时直接打开 IDE，按以下 **5 站路线** 顺序点开源码，逻辑连贯、层层递进：
-
-| 站次 | 讲解时长 | 打开的关键文件 | 核心讲解话术（3 句话讲透） |
-| --- | --- | --- | --- |
-| **第 1 站：全局鸟瞰** | 40 秒 | `backend/pom.xml`、`TeacherAiApplication.java`、`application.yml` | 展示 7 模块 Maven 骨架如何把 5 位组员的代码物理隔离；`app-bootstrap` 是唯一启动入口，通过 `teacherai.mock.*` 控制各区块并行开发与逐一联调。 |
-| **第 2 站：横切底座与异步总线** | 1 分钟 | `block1/web/`（4 个核心类）、`block1/task/TaskEventService.java`、`block1/task/SseHub.java` | 展示请求的 Filter → Interceptor → ResponseBodyAdvice → ExceptionHandler 四件套如何让全系统零侵入获得鉴权与 `traceId`；重点讲 `TaskEventService` 的 **afterCommit 事务提交后广播 SSE** 与 `SseHub` 的 CAS 并发防泄漏。 |
-| **第 3 站：统一 AI 中台** | 40 秒 | `block1/ai/OpenAiCompatibleModelAdapterClient.java`、`JsonPayloadCleaner.java` | 展示 Adapter 模式屏蔽厂商差异与 API Key，模板方法 `executeAudited` 统一做重试、审计与超时保护，`JsonPayloadCleaner` 用平衡括号扫描处理模型脏输出。 |
-| **第 4 站：真实 RAG 引擎** | 1 分钟 | `block2/config/ConditionalOnRealKnowledgeRag.java`、`MaterialService.java`、`MaterialParseWorker.java`、`parser/MaterialParserRegistry.java`、`index/VectorIndexService.java`、`service/KnowledgeRetrievalServiceImpl.java` | 顺着数据流讲：上传秒传去重 → 事务提交后再投递有界线程池 → 策略模式按格式解析保留 `P.x / Slide x` 锚点 → 滑动窗口切片 → 向量余弦 + 中文二元组混合打分 Top-K 召回。 |
-| **第 5 站：编排/版本/沙箱与架构守护** | 1 分钟 | `block3/mock/MockLessonOrchestrator.java`、`block4/mock/MockLessonVersionService.java`、`block5/runtime/DebugRuntimeAdapter.java`、`ArchitectureGuardrailTest.java` | 展示跨模块全走 `common-contract`（零内部 import）；演示 `block4` 不可变快照与 `40901` 乐观锁冲突拦截、`block5` 运行时抽象；最后展示 `ArchitectureGuardrailTest` 用自动化测试守住团队架构红线。 |
+- 任务书：`docs/tasks/01-infra-ai-workbench.md` ~ `docs/tasks/09-student-frontend.md`
+- 迁移脚本：`docs/sql/01_sys.sql` ~ `docs/sql/08_learn.sql`
+- 开放接口文档：`docs/api/smart-course-api.md`
+- 部署与环境变量：`docs/deployment-and-env.md`、`.env.example`
+- A12 性能与准确率评测：`eval/a12-benchmark/README.md`、`eval/a12-benchmark/run_a12_benchmark.py`

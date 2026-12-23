@@ -31,4 +31,13 @@ public interface ModelAdapterClient {
      * 视频/图片关键帧多模态内容理解。
      */
     List<FrameSummaryDTO> analyzeKeyframes(String localMediaPath);
+
+    /** 默认将完整的非空回复一次性传给回调。 */
+    default String streamChat(ChatRequest request, java.util.function.Consumer<String> onDelta) {
+        String full = chat(request);
+        if (full != null && !full.isEmpty() && onDelta != null) {
+            onDelta.accept(full);
+        }
+        return full;
+    }
 }

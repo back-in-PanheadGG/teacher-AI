@@ -20,15 +20,35 @@ app:
     # 通义千问 DashScope: https://dashscope.aliyuncs.com/compatible-mode/v1
     # 智谱 GLM: https://open.bigmodel.cn/api/paas/v4
     base-url: https://api.deepseek.com/v1
-    api-key: sk-your-real-api-key-here
+    api-key: ${AI_API_KEY:}
     chat-model: deepseek-chat
     embedding-model: text-embedding-3-small
     asr-model: whisper-1
 
-# 3. 如需切换至本地 MySQL 8.0，请取消以下注释并依次执行 docs/sql/01_sys.sql ~ 05_sandbox.sql：
+  # 3. OpenAI 兼容网关示例：TTS_PROVIDER=openai-compatible，TTS_BASE_URL=https://api.openai.com/v1，
+  # TTS_VOICE=alloy，并通过环境变量设置 TTS_API_KEY。
+  # Azure Neural TTS 示例：TTS_PROVIDER=azure，AZURE_TTS_REGION=eastasia，
+  # TTS_VOICE=zh-CN-XiaoxiaoNeural，并通过环境变量设置 AZURE_TTS_KEY。
+  tts:
+    provider: ${TTS_PROVIDER:auto}
+    base-url: ${TTS_BASE_URL:}
+    api-key: ${TTS_API_KEY:}
+    azure-region: ${AZURE_TTS_REGION:}
+    azure-key: ${AZURE_TTS_KEY:}
+
+  # 4. 泛雅嵌入：按实际来源设置 FANYA_ALLOWED_ORIGINS，多个来源用逗号分隔。
+  # 通过环境变量 FANYA_SIGNING_SECRET 注入与平台约定的签名密钥。
+  infra:
+    cors-allowed-origins: ${FANYA_ALLOWED_ORIGINS:https://fanya.example.edu,https://learn.example.edu}
+    fanya-signing-secret: ${FANYA_SIGNING_SECRET:}
+    fanya-signature-max-skew-seconds: 300
+
+# 5. MySQL 8.0：先备齐 docs/sql 下的脚本（含 06–08），按编号依次执行，再取消以下注释。
+# 01_sys.sql → 02_kb.sql → 03_chat.sql → 04_lesson.sql → 05_sandbox.sql
+# → 06_lecture.sql → 07_qa.sql → 08_learn.sql
 # spring:
 #   datasource:
 #     url: jdbc:mysql://localhost:3306/teacher_ai?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
 #     driver-class-name: com.mysql.cj.jdbc.Driver
 #     username: root
-#     password: your-password
+#     password: ${MYSQL_PASSWORD:}

@@ -26,13 +26,19 @@ teacher-AI/
 
 | 模块 | 职责 | 数据表前缀 | 任务书 |
 | --- | --- | --- | --- |
-| `common-contract` | 跨模块共享的接口、DTO、错误码与统一返回体 | — | [01](docs/tasks/01-infra-ai-workbench.md) |
-| `block1-infra-ai` | 基础底座、项目权限、SSE 任务总线、大模型/语音适配（组长） | `sys_` | [01](docs/tasks/01-infra-ai-workbench.md) |
+| `common-contract` | 跨模块共享的接口、DTO、错误码、角色/TTS/讲授/答疑/学习状态机契约 | — | [01](docs/tasks/01-infra-ai-workbench.md) |
+| `block1-infra-ai` | 基础底座、角色/泛雅鉴权、SSE 任务总线、DeepSeek 流式与 TTS 供应商适配层 | `sys_` | [01](docs/tasks/01-infra-ai-workbench.md) |
 | `block2-knowledge-rag` | 资料上传、多格式异步解析、切片与向量检索 | `kb_` | [02](docs/tasks/02-knowledge-rag.md) |
-| `block3-orchestration` | 多轮对话、结构化意图提取与教学编排闭环 | `chat_` | [03](docs/tasks/03-orchestration.md) |
-| `block4-lesson-export` | 不可变版本快照、409 冲突检测、HTML/PPTX/DOCX 导出 | `lesson_` | [04](docs/tasks/04-lesson-export.md) |
-| `block5-code-sandbox` | 统一调试协议、Python 断点沙箱与安全熔断 | `sandbox_` | [05](docs/tasks/05-code-sandbox.md) |
-| `app-bootstrap` | 启动入口，聚合全部 block，唯一可执行 JAR | — | [01](docs/tasks/01-infra-ai-workbench.md) |
+| `block3-orchestration` | 教师多轮备课对话、结构化意图提取与学科感知教学编排 | `chat_` | [03](docs/tasks/03-orchestration.md) |
+| `block4-lesson-export` | 不可变版本快照、409 冲突检测、HTML/PPTX/DOCX 导出与只读快照查询 | `lesson_` | [04](docs/tasks/04-lesson-export.md) |
+| `block5-code-sandbox` | 统一调试协议、Python 断点沙箱、安全熔断与学生发布态权限校验 | `sandbox_` | [05](docs/tasks/05-code-sandbox.md) |
+| `block6-course-lecture` | 结构化 AI 讲授脚本生成/编辑、不可变版本发布、学生选课与泛雅集成 API | `lecture_` | [06](docs/tasks/06-course-lecture.md) |
+| `block7-realtime-qa` | 学生实时打断、SSE 流式多轮答疑、真实证据防幻觉与跨学生隔离 | `qa_` | [07](docs/tasks/07-realtime-qa.md) |
+| `block8-adaptive-learning` | 8 态自适应学习状态机、理解度评估、补讲小测、精准续接与掌握度持久化 | `learn_` | [08](docs/tasks/08-adaptive-learning.md) |
+| `frontend/src/student` | Block 9 独立学生端（选课门户、语音讲授听课室、实时打断答疑、泛雅嵌入页） | — | [09](docs/tasks/09-student-frontend.md) |
+| `app-bootstrap` | 启动入口，聚合全部 8 个后端区块、架构守卫与 OpenAPI 文档 | — | [01](docs/tasks/01-infra-ai-workbench.md) |
+
+> 新增详细文档：[九区块架构文档](docs/architecture/backend-architecture.md) · [开放接口文档](docs/api/smart-course-api.md) · [数据库迁移与部署指南](docs/deployment-and-env.md) · [环境变量示例](.env.example) · [A12 评测方案](eval/a12-benchmark/README.md)
 
 ---
 

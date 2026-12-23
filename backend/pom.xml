@@ -24,6 +24,9 @@
     <module>block3-orchestration</module>
     <module>block4-lesson-export</module>
     <module>block5-code-sandbox</module>
+    <module>block6-course-lecture</module>
+    <module>block7-realtime-qa</module>
+    <module>block8-adaptive-learning</module>
     <module>app-bootstrap</module>
   </modules>
 
@@ -67,6 +70,21 @@
       <dependency>
         <groupId>com.teacherai</groupId>
         <artifactId>block5-code-sandbox</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.teacherai</groupId>
+        <artifactId>block6-course-lecture</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.teacherai</groupId>
+        <artifactId>block7-realtime-qa</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.teacherai</groupId>
+        <artifactId>block8-adaptive-learning</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

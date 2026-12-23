@@ -1,9 +1,11 @@
 package com.teacherai.block5.runtime.mock;
 
+import com.teacherai.contract.common.ActorContextProvider;
 import com.teacherai.contract.common.ApiResponse;
 import com.teacherai.contract.common.BusinessException;
 import com.teacherai.contract.common.ErrorCode;
 import com.teacherai.contract.common.IdGenerator;
+import com.teacherai.contract.lecture.PublishedCourseQueryService;
 import com.teacherai.contract.lesson.CodeBlockDTO;
 import com.teacherai.contract.lesson.LessonCodeQueryService;
 import com.teacherai.contract.sandbox.CloseCodeSessionDTO;
@@ -14,6 +16,8 @@ import com.teacherai.contract.sandbox.DebugCommandRequest;
 import com.teacherai.contract.sandbox.DebugCommandType;
 import com.teacherai.contract.sandbox.DebugEventDTO;
 import com.teacherai.contract.sandbox.DebugEventType;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -91,20 +95,55 @@ public class MockCodeSandboxController {
             "/=?\\s*(-?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\\d+(?:\\.\\d*)?|\\.\\d+))");
 
     private final LessonCodeQueryService lessonCodeQueryService;
+    private final ObjectProvider<ActorContextProvider> actors;
+    private final ObjectProvider<PublishedCourseQueryService> courses;
     private final ConcurrentHashMap<String, MockDebugSession> sessions = new ConcurrentHashMap<>();
 
+    public MockCodeSandboxController() {
+        this(null);
+    }
+
     public MockCodeSandboxController(LessonCodeQueryService lessonCodeQueryService) {
+        this(lessonCodeQueryService, null, null);
+    }
+
+    @Autowired
+    public MockCodeSandboxController(LessonCodeQueryService lessonCodeQueryService,
+                                     ObjectProvider<ActorContextProvider> actors,
+                                     ObjectProvider<PublishedCourseQueryService> courses) {
         this.lessonCodeQueryService = lessonCodeQueryService;
+        this.actors = actors;
+        this.courses = courses;
+    }
+
+    private record Owner(boolean student, String id) {}
+
+    private Owner currentOwner() {
+        var provider = actors == null ? null : actors.getIfAvailable();
+        if (provider == null) return new Owner(false, "teacher-demo-01");
+        var actor = provider.currentActor();
+        if (actor == null || actor.effectiveId() == null || actor.effectiveId().isBlank()) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        String id = actor.effectiveId();
+        return new Owner(actor.isStudent(), actor.isStudent() ? "student:" + id : id);
     }
 
     @PostMapping
     public ApiResponse<CodeSessionDTO> createSession(@RequestBody CreateCodeSessionRequest req) {
+        Owner owner = currentOwner();
+        String versionId = req == null ? null : req.versionId();
+        if (owner.student() && versionId != null && courses != null) {
+            var query = courses.getIfAvailable();
+            if (query != null && !query.isCodeSandboxAllowedForPublishedVersion(versionId)) {
+                throw new BusinessException(ErrorCode.FORBIDDEN);
+            }
+        }
         if (sessions.size() >= MAX_SESSIONS) {
             throw new BusinessException(ErrorCode.SANDBOX_CAPACITY_FULL);
         }
         String language;
         String sourceCode;
-        String versionId = req == null ? null : req.versionId();
         String codeBlockId = req == null ? null : req.codeBlockId();
 
         if (req != null && req.customCode() != null && !req.customCode().isBlank()) {
@@ -112,6 +151,7 @@ public class MockCodeSandboxController {
             sourceCode = req.customCode();
             language = (req.language() == null || req.language().isBlank()) ? "python" : req.language();
         } else if (versionId != null && codeBlockId != null) {
+            if (lessonCodeQueryService == null) throw new BusinessException(ErrorCode.BLOCK_NOT_FOUND);
             CodeBlockDTO block = lessonCodeQueryService.getCodeBlock(versionId, codeBlockId)
                     .orElseThrow(() -> new BusinessException(ErrorCode.BLOCK_NOT_FOUND, "未找到代码块: " + codeBlockId));
             language = block.language();
@@ -134,7 +174,7 @@ public class MockCodeSandboxController {
         }
 
         String sessionId = IdGenerator.prefixed("dbg-", 10);
-        MockDebugSession session = new MockDebugSession(sessionId, versionId, codeBlockId, language, sourceCode, codeOnly);
+        MockDebugSession session = new MockDebugSession(owner, sessionId, versionId, codeBlockId, language, sourceCode, codeOnly);
         sessions.put(sessionId, session);
         return ApiResponse.ok(session.toDto());
     }
@@ -197,8 +237,8 @@ public class MockCodeSandboxController {
 
     @DeleteMapping("/{sessionId}")
     public ApiResponse<CloseCodeSessionDTO> closeSession(@PathVariable String sessionId) {
-        MockDebugSession removed = sessions.remove(sessionId);
-        if (removed == null) {
+        MockDebugSession removed = requireSession(sessionId);
+        if (!sessions.remove(sessionId, removed)) {
             throw new BusinessException(ErrorCode.CODE_SESSION_NOT_FOUND, "调试会话不存在: " + sessionId);
         }
         for (SseEmitter emitter : List.copyOf(removed.emitters)) {
@@ -224,6 +264,7 @@ public class MockCodeSandboxController {
         if (s == null) {
             throw new BusinessException(ErrorCode.CODE_SESSION_NOT_FOUND, "调试会话不存在: " + sessionId);
         }
+        if (!s.owner.equals(currentOwner())) throw new BusinessException(ErrorCode.FORBIDDEN);
         return s;
     }
 
@@ -355,6 +396,7 @@ public class MockCodeSandboxController {
     }
 
     private static final class MockDebugSession {
+        final Owner owner;
         final String sessionId;
         final String versionId;
         final String codeBlockId;
@@ -369,8 +411,9 @@ public class MockCodeSandboxController {
         volatile String status = "READY";
         int frameIndex = -1;
 
-        MockDebugSession(String sessionId, String versionId, String codeBlockId, String language,
+        MockDebugSession(Owner owner, String sessionId, String versionId, String codeBlockId, String language,
                          String sourceCode, String codeOnlySource) {
+            this.owner = owner;
             this.sessionId = sessionId;
             this.versionId = versionId;
             this.codeBlockId = codeBlockId;

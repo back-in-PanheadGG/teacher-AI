@@ -49,6 +49,13 @@
         </el-empty>
       </div>
 
+      <template v-if="publishOpened">
+        <ScriptPublishView v-if="snapshot && snapshot.versionId === selectedVersionId"
+          v-show="subView === 'publish'" :key="snapshot.versionId"
+          :project-id="projectId" :snapshot="snapshot" :subject="subject" :active="active && subView === 'publish'" />
+        <div v-else-if="subView === 'publish'" v-loading="loadingSnapshot" class="lesson-empty">等待加载所选版本</div>
+      </template>
+
       <div v-if="subView === 'preview'" class="preview">
         <a class="preview-link" :href="previewUrl" target="_blank" rel="noopener noreferrer">新窗口打开预览 ↗</a>
         <div class="document-frame" :aria-busy="iframeLoading">
@@ -113,6 +120,7 @@ import { ElMessage } from 'element-plus'
 import { buildLessonPreviewUrl, lessonApi } from '../../api/endpoints'
 import { EXPORT_FORMATS } from '../../constants/workspace'
 import InteractiveLessonView from './InteractiveLessonView.vue'
+import ScriptPublishView from './ScriptPublishView.vue'
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -132,8 +140,13 @@ const viewOptions = [
   { label: '交互课程页', value: 'interactive' },
   { label: '块级改写', value: 'patch' },
   { label: '原始 HTML 预览', value: 'preview' },
+  { label: '脚本发布', value: 'publish' },
 ]
 const subView = ref('interactive')
+const publishOpened = ref(false)
+watch(subView, view => {
+  if (view === 'publish') publishOpened.value = true
+})
 const cacheBust = ref(Date.now())
 const iframeLoading = ref(false)
 const exporting = ref(false)
@@ -150,6 +163,7 @@ watch([() => props.selectedVersionId, () => props.snapshot], () => {
 watch([previewUrl, subView], ([url, view]) => { iframeLoading.value = Boolean(url) && view === 'preview' })
 
 watch(() => props.selectedVersionId, () => {
+  publishOpened.value = subView.value === 'publish'
   patchForm.blockId = ''
   patchForm.instructionOrContent = ''
 })
@@ -243,6 +257,7 @@ async function handleExport(format) {
   gap: 8px;
 }
 .version-select { width: clamp(148px, 32%, 196px); }
+.toolbar :deep(.el-segmented) { max-width: 100%; overflow-x: auto; }
 .preview { gap: 8px; }
 .preview-link, .jump-button { color: var(--accent); font: 600 12px var(--font-sans); }
 .preview-link { align-self: flex-end; }

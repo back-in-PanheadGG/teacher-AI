@@ -1,0 +1,78 @@
+{
+  "timestamp": "2026-12-23T15:37:42.361095+00:00",
+  "targetBaseUrl": "http://127.0.0.1:18086",
+  "environment": {
+    "liveDeepSeekApi": false,
+    "liveBlock2Rag": true,
+    "ttsConfigured": false,
+    "ttsProvider": "browser-fallback",
+    "chatModel": "mock-llm-v1"
+  },
+  "metrics": {
+    "corpusSamples": {
+      "target": ">= 100 (文、理、工)",
+      "actualTotal": 105,
+      "breakdown": {
+        "文科": 35,
+        "理科": 35,
+        "工科": 35
+      },
+      "formats": [
+        "docx",
+        "pptx",
+        "md"
+      ],
+      "passed": true
+    },
+    "coursewareParseLatency": {
+      "target": "<= 120s / doc",
+      "successCount": 105,
+      "failedCount": 0,
+      "totalChunksIndexed": 315,
+      "minSec": 0.0214,
+      "p50Sec": 0.0662,
+      "p95Sec": 0.105,
+      "maxSec": 0.3754,
+      "meanSec": 0.0721,
+      "passed": true
+    },
+    "knowledgePointRecognition": {
+      "target": ">= 80%",
+      "groundTruthTotal": 315,
+      "matched": 315,
+      "accuracyPercent": 100.0,
+      "passed": true
+    },
+    "qaLatencyAndAccuracy": {
+      "targetLatency": "<= 5000ms",
+      "targetAccuracy": ">= 85%",
+      "mode": "OFFLINE_DETERMINISTIC_MOCK",
+      "p50Ms": 7.23,
+      "p95Ms": 24.42,
+      "maxMs": 24.42,
+      "rubricMatchPercent": 83.33,
+      "outOfScopeEvidenceHonestyPassed": true,
+      "liveLlmAccuracyVerified": false,
+      "note": "当前环境未注入 AI_API_KEY，答疑耗时与规则覆盖率系本地确定性适配器实测结果；真实云端 DeepSeek 准确率需配置 AI_API_KEY 后复跑本脚本确认。"
+    },
+    "apiAndAsyncIntegration": {
+      "target": ">= 10 functional APIs + async",
+      "fanyaManifestEndpoints": 16,
+      "openApiTotalPaths": 56,
+      "asyncScriptRefreshVerified": true,
+      "passed": true
+    },
+    "concurrency": {
+      "target": ">= 10 concurrent users",
+      "concurrentUsers": 12,
+      "succeededUsers": 12,
+      "totalRequests": 108,
+      "wallTimeSec": 0.259,
+      "p50Ms": 16.08,
+      "p95Ms": 75.77,
+      "maxMs": 82.11,
+      "errors": [],
+      "passed": true
+    }
+  }
+}

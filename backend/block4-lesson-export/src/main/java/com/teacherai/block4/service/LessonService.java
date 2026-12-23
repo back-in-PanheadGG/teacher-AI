@@ -14,6 +14,7 @@ import com.teacherai.contract.lesson.LessonCodeQueryService;
 import com.teacherai.contract.lesson.LessonExportResponse;
 import com.teacherai.contract.lesson.LessonPatchRequest;
 import com.teacherai.contract.lesson.LessonSnapshotDTO;
+import com.teacherai.contract.lesson.LessonSnapshotQueryService;
 import com.teacherai.contract.lesson.LessonVersionService;
 import com.teacherai.contract.lesson.LessonVersionSummaryDTO;
 import com.teacherai.contract.lesson.PatchMode;
@@ -35,7 +36,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /** Shared validation, patching, rendering and export workflow. */
-public abstract class LessonService implements LessonVersionService, LessonCodeQueryService {
+public abstract class LessonService implements LessonVersionService, LessonCodeQueryService, LessonSnapshotQueryService {
     protected abstract List<LessonSnapshotDTO> versions(String projectId);
     protected abstract LessonSnapshotDTO findVersion(String versionId);
     protected abstract void store(LessonSnapshotDTO snapshot);
@@ -83,6 +84,21 @@ public abstract class LessonService implements LessonVersionService, LessonCodeQ
     @Override
     public VersionCommitResultDTO commitAndRenderHtml(String projectId, LessonCandidateDTO candidate, String commitNote) {
         return commitSnapshot(projectId, candidate, commitNote, latest(projectId));
+    }
+
+    @Override
+    public Optional<LessonSnapshotDTO> findVersionSnapshot(String versionId) {
+        return Optional.ofNullable(findVersion(versionId));
+    }
+
+    @Override
+    public Optional<LessonSnapshotDTO> findLatestVersionSnapshot(String projectId) {
+        return Optional.ofNullable(latest(projectId));
+    }
+
+    @Override
+    public List<LessonVersionSummaryDTO> listProjectVersionsReadOnly(String projectId) {
+        return listProjectVersions(projectId);
     }
 
     public List<LessonVersionSummaryDTO> listProjectVersions(String projectId) {
