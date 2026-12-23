@@ -162,7 +162,7 @@ export function useStudentSession() {
         bookmark.value = cursor
         if (Date.now() - lastReport < 3000) return
         lastReport = Date.now()
-        enqueue(() => token === intent && playback('PROGRESS', cursor))
+        void enqueue(() => token === intent && playback('PROGRESS', cursor))
       })
       if (!finished || token !== intent) return
       const done = await enqueue(() => token === intent &&

@@ -22,8 +22,8 @@
         <el-button type="primary" plain :disabled="locked || !script" :loading="busy === 'APPROVED'"
           @click="save('APPROVED')">确认定稿</el-button>
       </div>
-      <label>课程展示标题<el-input v-model="courseTitle" :disabled="locked" aria-label="课程展示标题" /></label>
-      <label>课程简介<el-input v-model="description" type="textarea" :disabled="locked" aria-label="课程简介" /></label>
+      <div class="field"><span class="field-label">课程展示标题</span><el-input v-model="courseTitle" :disabled="locked" aria-label="课程展示标题" /></div>
+      <div class="field"><span class="field-label">课程简介</span><el-input v-model="description" type="textarea" :disabled="locked" aria-label="课程简介" /></div>
       <div class="row">
         <el-button type="primary" :disabled="locked || !script || dirty" :loading="busy === 'publish'"
           @click="publish">发布为学生智课</el-button>
@@ -41,17 +41,17 @@
         <el-tag v-for="chunk in segment.citedChunkIds" :key="chunk" type="success">引用 {{ chunk }}</el-tag>
       </div>
       <div class="fields">
-        <label>角色
+        <div class="field"><span class="field-label">角色</span>
           <el-select v-model="segment.role" aria-label="角色" :disabled="locked">
             <el-option v-for="(label, value) in roles" :key="value" :value="value" :label="label" />
           </el-select>
-        </label>
-        <label>知识点<el-input v-model="segment.knowledgePoint" aria-label="知识点" :disabled="locked" /></label>
+        </div>
+        <div class="field"><span class="field-label">知识点</span><el-input v-model="segment.knowledgePoint" aria-label="知识点" :disabled="locked" /></div>
       </div>
-      <label>标题<el-input v-model="segment.title" aria-label="标题" :disabled="locked" /></label>
-      <label>讲授词<el-input v-model="segment.spokenText" aria-label="讲授词" type="textarea"
-        :autosize="{ minRows: 3, maxRows: 12 }" :disabled="locked" /></label>
-      <label>互动提问<el-input v-model="segment.interactivePrompt" aria-label="互动提问" :disabled="locked" /></label>
+      <div class="field"><span class="field-label">标题</span><el-input v-model="segment.title" aria-label="标题" :disabled="locked" /></div>
+      <div class="field"><span class="field-label">讲授词</span><el-input v-model="segment.spokenText" aria-label="讲授词" type="textarea"
+        :autosize="{ minRows: 3, maxRows: 12 }" :disabled="locked" /></div>
+      <div class="field"><span class="field-label">互动提问</span><el-input v-model="segment.interactivePrompt" aria-label="互动提问" :disabled="locked" /></div>
       <div class="row">
         <el-button :disabled="!segment.spokenText?.trim() || locked" @click="preview(segment)">
           {{ playing && previewId === segment.segmentId ? '停止试听' : '试听语音' }}
@@ -77,9 +77,9 @@
         <el-button type="danger" plain :disabled="locked" @click="archive(item)">下线归档</el-button>
       </div>
     </article>
-    <label v-if="manualLink">请手动复制泛雅嵌入链接
-      <el-input :model-value="manualLink" readonly @focus="$event.target.select()" />
-    </label>
+    <div v-if="manualLink" class="field"><span class="field-label">请手动复制泛雅嵌入链接</span>
+      <el-input :model-value="manualLink" aria-label="泛雅嵌入链接" readonly @focus="$event.target.select()" />
+    </div>
   </section>
 </template>
 
@@ -244,10 +244,10 @@ header, article {
 .row :deep(.el-button) { margin: 0; }
 .row :deep(.el-tag) { max-width: 100%; height: auto; min-height: 24px; white-space: normal; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 10px; }
-label { display: grid; min-width: 0; gap: 5px; }
+.field { display: grid; min-width: 0; gap: 5px; }
 h3 { margin: 16px 0 10px; font: 600 16px var(--font-serif); }
 header h3, p { margin: 0; }
-label, p, span { color: var(--text-secondary); line-height: 1.6; }
+.field-label, p, span { color: var(--text-secondary); line-height: 1.6; }
 .warning { color: var(--accent-warm); }
 </style>
 

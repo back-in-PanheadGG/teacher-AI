@@ -14,16 +14,14 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import http.client
 import io
 import json
 import math
-import os
 import statistics
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -247,10 +245,48 @@ def generate_105_corpus(corpus_dir: Path) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# HTTP helpers (stdlib urllib)
+# HTTP helpers (stdlib http.client restricted strictly to local loopback)
 # ---------------------------------------------------------------------------
 
+ALLOWED_LOCAL_HOSTS = {
+    "127.0.0.1": "127.0.0.1",
+    "localhost": "localhost",
+}
+
+
+def parse_local_target(base_url: str) -> tuple[str, str, int]:
+    parsed = urllib.parse.urlparse(base_url.strip())
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported scheme: {parsed.scheme}")
+    host_key = (parsed.hostname or "").lower()
+    if host_key not in ALLOWED_LOCAL_HOSTS:
+        raise ValueError(f"Benchmark target must be local loopback (127.0.0.1 or localhost), got: {host_key}")
+    safe_host = ALLOWED_LOCAL_HOSTS[host_key]
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    if not (1 <= int(port) <= 65535):
+        raise ValueError(f"Invalid port: {port}")
+    return ("https" if parsed.scheme == "https" else "http"), safe_host, int(port)
+
+
+def _open_local_connection(scheme: str, host: str, port: int, timeout: float):
+    safe_host = ALLOWED_LOCAL_HOSTS[host]
+    safe_port = int(port)
+    if scheme == "https":
+        return http.client.HTTPSConnection(safe_host, safe_port, timeout=timeout)
+    return http.client.HTTPConnection(safe_host, safe_port, timeout=timeout)
+
+
+def _extract_path(url: str) -> tuple[str, str, int, str]:
+    parsed = urllib.parse.urlparse(url)
+    scheme, host, port = parse_local_target(url)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    return scheme, host, port, path
+
+
 def http_json(method: str, url: str, payload: dict | None = None, headers: dict | None = None, timeout: float = 30.0):
+    scheme, host, port, path = _extract_path(url)
     hdrs = {"Accept": "application/json"}
     if headers:
         hdrs.update(headers)
@@ -258,24 +294,24 @@ def http_json(method: str, url: str, payload: dict | None = None, headers: dict 
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         hdrs["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     t0 = time.perf_counter()
+    conn = _open_local_connection(scheme, host, port, timeout)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            return resp.status, json.loads(raw), elapsed_ms
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", errors="replace")
+        conn.request(method, path, body=data, headers=hdrs)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         try:
-            parsed = json.loads(raw)
+            parsed_body = json.loads(raw)
         except Exception:
-            parsed = {"raw": raw}
-        return e.code, parsed, elapsed_ms
+            parsed_body = {"raw": raw}
+        return resp.status, parsed_body, elapsed_ms
+    finally:
+        conn.close()
 
 
 def http_multipart_upload(url: str, file_path: Path, usage_tag: str, teacher_id: str, timeout: float = 60.0):
+    scheme, host, port, path = _extract_path(url)
     boundary = f"----TeacherAIBoundary{uuid.uuid4().hex}"
     content = file_path.read_bytes()
     body = io.BytesIO()
@@ -288,19 +324,19 @@ def http_multipart_upload(url: str, file_path: Path, usage_tag: str, teacher_id:
     )
     body.write(content)
     body.write(f"\r\n--{boundary}--\r\n".encode())
-    req = urllib.request.Request(
-        url,
-        data=body.getvalue(),
-        headers={
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "X-Teacher-Id": teacher_id,
-        },
-        method="POST",
-    )
+    headers = {
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "X-Teacher-Id": teacher_id,
+    }
     t0 = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        parsed = json.loads(resp.read().decode("utf-8"))
-        return resp.status, parsed, (time.perf_counter() - t0) * 1000.0
+    conn = _open_local_connection(scheme, host, port, timeout)
+    try:
+        conn.request("POST", path, body=body.getvalue(), headers=headers)
+        resp = conn.getresponse()
+        parsed_body = json.loads(resp.read().decode("utf-8"))
+        return resp.status, parsed_body, (time.perf_counter() - t0) * 1000.0
+    finally:
+        conn.close()
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -316,7 +352,8 @@ def percentile(values: list[float], p: float) -> float:
 # ---------------------------------------------------------------------------
 
 def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_users: int):
-    base = base_url.rstrip("/")
+    scheme, safe_host, safe_port = parse_local_target(base_url)
+    base = f"{scheme}://{safe_host}:{safe_port}"
     print(f"[A12 Benchmark] Target backend: {base}")
 
     # 0. Inspect system info & mock flags

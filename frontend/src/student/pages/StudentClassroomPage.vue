@@ -41,11 +41,11 @@ async function load() {
   }
 }
 function syncStudent(event) {
-  if (!event.key || event.key === 'studentId') load()
+  if (!event.key || event.key === 'studentId') void load()
 }
 onMounted(() => {
   previousTitle = document.title
-  load()
+  void load()
   window.addEventListener('online', load)
   window.addEventListener('storage', syncStudent)
 })
@@ -69,10 +69,10 @@ async function run(action, ...args) {
 }
 function select(index) {
   tab.value = 'lecture'
-  run(classroom.jumpToSegment, index)
+  void run(classroom.jumpToSegment, index)
 }
 function pause() {
-  if (playing.value) run(classroom.pause)
+  if (playing.value) void run(classroom.pause)
   else player.stop()
 }
 function interrupt() {
@@ -85,7 +85,7 @@ async function read(turn) {
   if (playing.value && !await run(classroom.pause)) return
   if (token === revision) {
     const text = [turn.evidenceInsufficient && (turn.evidenceNotice || '依据不足'), turn.answer].filter(Boolean)
-    run(player.speakOneShot, text.join('。'), bookmark.value.playbackRate)
+    void run(player.speakOneShot, text.join('。'), bookmark.value.playbackRate)
   }
 }
 async function ask(text, options) {
@@ -113,7 +113,7 @@ async function submit({ quizId, blockId, selectedKey }) {
 }
 function understand(signal) {
   mini.value = null
-  run(classroom.submitUnderstanding, signal)
+  void run(classroom.submitUnderstanding, signal)
 }
 watch(() => session.value?.resumeAnchor, (anchor, previous) => {
   if (previous && !anchor && state.value === 'PLAYING') {
@@ -122,7 +122,7 @@ watch(() => session.value?.resumeAnchor, (anchor, previous) => {
   }
 })
 function resume() {
-  run(classroom.resumeLecture)
+  void run(classroom.resumeLecture)
 }
 </script>
 

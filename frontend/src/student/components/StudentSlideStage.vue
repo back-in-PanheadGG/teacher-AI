@@ -76,7 +76,7 @@ function showTerm(event) {
             <input v-model="selected" type="radio" name="exercise" :value="option.key">
             {{ option.key }} · {{ option.text }}
           </label>
-          <button class="primary" :disabled="!selected">提交随堂练习</button>
+          <button type="submit" class="primary" :disabled="!selected">提交随堂练习</button>
         </fieldset>
         <p v-if="feedback?.blockId === block.blockId" role="status">
           选择 {{ feedback.selectedKey }}，{{ feedback.correct ? '回答正确' : '回答有误，正确答案为 ' + feedback.correctKey }}。

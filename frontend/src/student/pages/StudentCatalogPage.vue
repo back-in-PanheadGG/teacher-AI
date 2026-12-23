@@ -47,7 +47,7 @@ async function refresh() {
 function changeStudent(id) {
   try {
     setStudentId(id)
-    refresh()
+    void refresh()
   } catch (cause) {
     error.value = '无法保存学号，请检查浏览器存储设置。' + cause.message
   }
@@ -67,10 +67,10 @@ async function restart(id) {
 }
 
 function syncIdentity(event) {
-  if (!event.key || event.key === 'studentId') refresh()
+  if (!event.key || event.key === 'studentId') void refresh()
 }
 onMounted(() => {
-  refresh()
+  void refresh()
   window.addEventListener('storage', syncIdentity)
 })
 onUnmounted(() => {
@@ -86,21 +86,21 @@ onUnmounted(() => {
       <form @submit.prevent="changeStudent(draft)">
         <label for="student-id">当前学生 · {{ identity }}</label>
         <input id="student-id" v-model.trim="draft" placeholder="输入自定义学号" required>
-        <button :disabled="busy || !draft">切换</button>
+        <button type="submit" :disabled="busy || !draft">切换</button>
         <button v-for="id in ['student-demo-01', 'student-demo-02']" :key="id" type="button"
           :aria-pressed="identity === id" :disabled="busy" @click="changeStudent(id)">{{ id }}</button>
       </form>
-      <button @click="navigateToTeacher">返回教师备课工作台</button>
+      <button type="button" @click="navigateToTeacher">返回教师备课工作台</button>
     </header>
     <main>
       <h2>我的课程</h2>
       <nav aria-label="筛选课程">
-        <button v-for="name in ['', ...subjects]" :key="name" :aria-pressed="subject === name"
+        <button v-for="name in ['', ...subjects]" :key="name" type="button" :aria-pressed="subject === name"
           @click="subject = name">{{ name || '全部学科' }}</button>
         <label for="course-search">搜索</label>
         <input id="course-search" v-model="query" type="search" placeholder="课程名称、学科或关键词">
       </nav>
-      <p v-if="error" role="alert">{{ error }} <button @click="refresh">重试</button></p>
+      <p v-if="error" role="alert">{{ error }} <button type="button" @click="refresh">重试</button></p>
       <p v-else-if="busy" role="status">正在加载学习记录…</p>
       <p v-else-if="!courses.length">暂无可学课程，请教师先在备课端发布课程。</p>
       <p v-else-if="!filtered.length">未找到匹配课程，请调整学科或关键词。</p>

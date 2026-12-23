@@ -110,14 +110,14 @@ onBeforeUnmount(() => {
       <strong>实时答疑</strong>
       <label><input type="checkbox" :checked="speakAnswers"
         @change="emit('update:speakAnswers', $event.target.checked)">自动语音朗读回答</label>
-      <button v-if="reading" @click="emit('pause')">停止朗读</button>
+      <button v-if="reading" type="button" @click="emit('pause')">停止朗读</button>
     </header>
     <section v-if="anchor" class="anchor">
       <b>{{ describeLearningState(phase).label }}</b>
       <div>已锁定 · 第 {{ anchor.segmentIndex + 1 }} 节
         {{ segments[anchor.segmentIndex]?.title || anchor.knowledgePoint }} · 第 {{ anchor.sentenceIndex + 1 }} 句</div>
     </section>
-    <div ref="history" class="history" role="log" aria-label="答疑历史" tabindex="0">
+    <div ref="history" class="history" role="log" aria-label="答疑历史">
       <p v-if="!messages.length">随时提问，讲授会停在当前句。</p>
       <article v-for="turn in messages" :key="turn.turnId">
         <p class="question">{{ turn.question }}</p>
@@ -133,12 +133,12 @@ onBeforeUnmount(() => {
           </blockquote>
           <blockquote v-else-if="source.sourceType === 'LESSON_BLOCK'">课件 · {{ source.blockTitle }}</blockquote>
         </template>
-        <button v-if="turn.answer && turn !== streaming" :disabled="pending"
+        <button v-if="turn.answer && turn !== streaming" type="button" :disabled="pending"
           @click="emit('read', turn)">朗读此回答</button>
       </article>
     </div>
     <div class="row">
-      <button v-for="(label, key) in shortcuts" :key="key" :disabled="pending"
+      <button v-for="(label, key) in shortcuts" :key="key" type="button" :disabled="pending"
         :aria-pressed="mode === key" @click="ask(key)">{{ label }}</button>
     </div>
     <form @submit.prevent="ask(mode)">
@@ -149,7 +149,7 @@ onBeforeUnmount(() => {
         <button v-if="Recognition" type="button" :disabled="busy || uploading || !!streaming" @click="dictate">
           {{ listening ? '结束录音' : '语音提问' }}
         </button>
-        <button class="primary" :disabled="pending || !question.trim()">发送提问</button>
+        <button type="submit" class="primary" :disabled="pending || !question.trim()">发送提问</button>
       </div>
       <details :open="!Recognition || !!warning">
         <summary>{{ Recognition ? '上传音频转文字' : '浏览器不支持语音识别，可上传音频转文字' }}</summary>
