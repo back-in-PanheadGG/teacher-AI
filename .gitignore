@@ -32,3 +32,6 @@ storage/
 
 # Frontend local env
 frontend/.env.local
+
+# Generated A12 benchmark corpus binaries (reproducible via run_a12_benchmark.py)
+eval/a12-benchmark/corpus/

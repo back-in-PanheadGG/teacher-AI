@@ -8,6 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * 意图字段的后端强制规则与增量合并逻辑。
@@ -20,6 +21,15 @@ public final class IntentRules {
     public static final String TARGET_AUDIENCE = "targetAudience";
     public static final String DURATION_MINUTES = "durationMinutes";
     public static final String KEY_POINTS = "keyPoints";
+
+    private static final Pattern SUBJECT = Pattern.compile(
+            "数学|语文|古诗|诗词|文学|历史|英语|微积分|线性代数|概率|哲学|思政|物理|化学|生物|地理|散文|红楼梦|函数|导数");
+    private static final Pattern PROGRAMMING = Pattern.compile(
+            "代码|编程|Python|Java|C\\+\\+|算法|数据结构|链表|排序|查找|调试|沙箱|程序|二叉树|线性表", Pattern.CASE_INSENSITIVE);
+
+    private static boolean isNonProgramming(String topic) {
+        return topic != null && SUBJECT.matcher(topic).find() && !PROGRAMMING.matcher(topic).find();
+    }
 
     private IntentRules() {
     }
@@ -77,7 +87,7 @@ public final class IntentRules {
                 duration,
                 keyPoints,
                 materials,
-                incoming.needCodeDemo(),
+                incoming.needCodeDemo() && !isNonProgramming(topic),
                 List.of(),
                 trimToNull(priorKnowledge),
                 trimToNull(painPoint),

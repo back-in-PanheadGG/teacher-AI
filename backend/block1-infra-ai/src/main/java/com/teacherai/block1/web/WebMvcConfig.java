@@ -30,9 +30,11 @@ public class WebMvcConfig implements WebMvcConfigurer {
     }
 
     private final TeacherAuthInterceptor teacherAuthInterceptor;
+    private final InfraProperties infraProperties;
 
-    public WebMvcConfig(TeacherAuthInterceptor teacherAuthInterceptor) {
+    public WebMvcConfig(TeacherAuthInterceptor teacherAuthInterceptor, InfraProperties infraProperties) {
         this.teacherAuthInterceptor = teacherAuthInterceptor;
+        this.infraProperties = infraProperties;
     }
 
     @Override
@@ -43,11 +45,15 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
+        var origins = infraProperties.getCorsAllowedOrigins();
+        if (origins == null || origins.isEmpty()) {
+            origins = new InfraProperties().getCorsAllowedOrigins();
+        }
         registry.addMapping("/**")
-                .allowedOriginPatterns("http://localhost:*", "http://127.0.0.1:*")
+                .allowedOriginPatterns(origins.toArray(String[]::new))
                 .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
-                .exposedHeaders(TraceIdHolder.HEADER_NAME, "Content-Disposition")
+                .exposedHeaders(TraceIdHolder.HEADER_NAME, "Content-Disposition", "X-TTS-Provider", "X-TTS-Cache")
                 .allowCredentials(true)
                 .maxAge(3600);
     }

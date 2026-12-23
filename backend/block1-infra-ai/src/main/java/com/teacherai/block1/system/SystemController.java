@@ -7,8 +7,10 @@ import com.teacherai.block1.task.SseHub;
 import com.teacherai.block1.web.TeacherContext;
 import com.teacherai.contract.common.ApiResponse;
 import com.teacherai.contract.common.ProjectOwnershipChecker;
+import com.teacherai.contract.tts.TtsService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -27,12 +29,15 @@ public class SystemController {
     private final SseHub sseHub;
     private final ModelLogService modelLogService;
     private final ProjectOwnershipChecker projectOwnershipChecker;
+    private final ObjectProvider<TtsService> ttsServices;
 
     public SystemController(AiProperties aiProperties,
                             MockFlagsProperties mockFlagsProperties,
                             SseHub sseHub,
                             ModelLogService modelLogService,
-                            ProjectOwnershipChecker projectOwnershipChecker) {
+                            ProjectOwnershipChecker projectOwnershipChecker,
+                            ObjectProvider<TtsService> ttsServices) {
+        this.ttsServices = ttsServices;
         this.aiProperties = aiProperties;
         this.mockFlagsProperties = mockFlagsProperties;
         this.sseHub = sseHub;
@@ -51,11 +56,13 @@ public class SystemController {
                 mockFlagsProperties.isBlock4Code(),
                 mockFlagsProperties.isBlock5Runtime()
         );
+        TtsService tts = ttsServices.getIfAvailable();
         SystemInfoDTO info = new SystemInfoDTO(
                 TeacherContext.getTeacherId(),
                 sseHub.getActiveConnectionCount(),
                 aiProperties.isMock() ? "mock-llm-v1" : aiProperties.getChatModel(),
-                mockFlags
+                mockFlags,
+                tts == null ? null : tts.getCapability()
         );
         return ApiResponse.ok(info);
     }

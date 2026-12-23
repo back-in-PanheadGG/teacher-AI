@@ -1,5 +1,11 @@
 <template>
-  <div class="agent-workspace" @keydown.esc="closeOverlay">
+  <StudentCatalogPage v-if="route.name === 'student-catalog'"
+    @go-teacher="navigateToTeacher" @open-course="navigateToCourse" />
+  <StudentClassroomPage v-else-if="route.name === 'student-classroom' || route.name === 'fanya-embed'"
+    :publication-id="route.publicationId" :embedded="route.embedded"
+    :fanya-user-id="route.fanyaUserId" :fanya-course-id="route.fanyaCourseId"
+    @back-catalog="navigateToStudentCatalog" @go-teacher="navigateToTeacher" />
+  <div v-else class="agent-workspace" @keydown.esc="closeOverlay">
     <button
       v-if="overlayOpen"
       class="workspace-scrim"
@@ -33,6 +39,7 @@
           @close-mobile-sidebar="sidebarOpen = false"
           @switch-project="handleProjectSwitch"
           @open-create-project="openCreateDialog"
+          @open-student-portal="navigateToStudentCatalog"
           @open-course-starter="openCourseStarter"
           @material-uploaded="loadMaterials"
           @open-knowledge-pane="openArtifactMode('knowledge')"
@@ -146,7 +153,8 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
+import { useAppRoute, navigateToStudentCatalog, navigateToTeacher, navigateToCourse } from './student/kernel/studentRouter'
 import { ElMessage } from 'element-plus'
 import { Close, Menu } from '@element-plus/icons-vue'
 import { workspaceState, mergeTasks } from './kernel/workspaceState'
@@ -158,6 +166,9 @@ import CourseStarterModal from './components/CourseStarterModal.vue'
 import { useEventStream } from './composables/useEventStream'
 import { MAX_TASK_EVENTS } from './constants/workspace'
 
+const StudentCatalogPage = defineAsyncComponent(() => import('./student/pages/StudentCatalogPage.vue'))
+const StudentClassroomPage = defineAsyncComponent(() => import('./student/pages/StudentClassroomPage.vue'))
+const route = useAppRoute()
 const DEFAULT_CANVAS_RATIO = 0.48
 const MAX_CANVAS_RATIO = 0.65
 const MIN_CANVAS_WIDTH = 380
@@ -202,7 +213,6 @@ const maxCanvasWidth = computed(() => Math.floor(workAreaWidth.value * MAX_CANVA
 const renderedCanvasWidth = computed(() => clampCanvasWidth(workAreaWidth.value * canvasRatio.value))
 const resizing = ref(false)
 let resizeStart = null
-let resizeObserver
 let materialRequest = 0
 
 const createDialogVisible = ref(false)
@@ -288,7 +298,7 @@ function openArtifactMode(mode) {
 }
 
 function connectProjectSse(projectId) {
-  if (!projectId) {
+  if (!projectId || route.value.name !== 'teacher') {
     disconnect()
     return
   }
@@ -323,7 +333,9 @@ function connectProjectSse(projectId) {
 
 async function loadProjects() {
   try {
-    projects.value = await projectApi.list() || []
+    const list = await projectApi.list()
+    if (route.value.name !== 'teacher') return
+    projects.value = list || []
     if (projects.value.length && !currentProjectId.value) {
       const previous = workspaceState(getTeacherId()).read().projectId
       const selected = projects.value.find(item => item.projectId === previous) || projects.value[0]
@@ -430,21 +442,29 @@ async function submitCreateProject() {
   }
 }
 
-onMounted(() => {
+watch(workArea, (area, previous, onCleanup) => {
+  if (!area) return
+  syncScreen(mobileQuery)
   mobileQuery.addEventListener('change', syncScreen)
-  workAreaWidth.value = workArea.value.clientWidth
-  resizeObserver = new ResizeObserver(([entry]) => {
+  workAreaWidth.value = area.clientWidth
+  const resizeObserver = new ResizeObserver(([entry]) => {
     workAreaWidth.value = entry.contentRect.width
   })
-  resizeObserver.observe(workArea.value)
-  void loadProjects()
+  resizeObserver.observe(area)
+  if (currentProjectId.value) {
+    connectProjectSse(currentProjectId.value)
+    void loadMaterials()
+  } else {
+    void loadProjects()
+  }
   void loadSystemInfo()
-})
-
-onBeforeUnmount(() => {
-  mobileQuery.removeEventListener('change', syncScreen)
-  resizeObserver?.disconnect()
-})
+  onCleanup(() => {
+    disconnect()
+    closeOverlay()
+    mobileQuery.removeEventListener('change', syncScreen)
+    resizeObserver.disconnect()
+  })
+}, { flush: 'post' })
 </script>
 
 <style scoped>

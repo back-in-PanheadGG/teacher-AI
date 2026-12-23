@@ -43,7 +43,15 @@ public enum ErrorCode {
     PARSE_FAILED(50201, 502, "资料解析失败"),
     TRANSCRIBE_FAILED(50202, 502, "语音转写失败"),
     MODEL_CALL_FAILED(50203, 502, "大模型调用失败"),
-    MODEL_OR_SANDBOX_TIMEOUT(50401, 504, "模型或沙箱执行超时");
+    MODEL_OR_SANDBOX_TIMEOUT(50401, 504, "模型或沙箱执行超时"),
+
+    // 学习与讲授
+    INVALID_LEARNING_TRANSITION(40007, 400, "非法的学习状态流转"),
+    COURSE_NOT_PUBLISHED(40409, 404, "课程尚未发布或已下线"),
+    SCRIPT_NOT_FOUND(40410, 404, "讲授脚本不存在"),
+    LEARNING_SESSION_NOT_FOUND(40411, 404, "学习会话不存在"),
+    LEARNING_STATE_CONFLICT(40904, 409, "学习状态已更新，请刷新后继续"),
+    TTS_UNAVAILABLE(50301, 503, "语音合成服务未配置或暂不可用");
 
     private final int code;
     private final int httpStatus;

@@ -128,6 +128,8 @@
     </div>
 
     <footer class="sidebar-footer">
+      <el-button class="student-portal" type="primary" plain aria-label="进入学生听课端"
+        @click="emit('open-student-portal')">学生听课端</el-button>
       <div class="footer-row">
         <span class="tone-label model-label" :data-tone="aiMock ? 'warm' : 'accent'" :title="modelLabel">{{ modelLabel }}</span>
         <a :href="SWAGGER_URL" target="_blank" rel="noopener noreferrer">API 文档 ↗</a>
@@ -175,6 +177,7 @@ const emit = defineEmits([
   'switch-project',
   'open-create-project',
   'open-course-starter',
+  'open-student-portal',
   'update:boundMaterialIds',
   'material-uploaded',
   'open-knowledge-pane',
@@ -314,6 +317,7 @@ async function handleQuickUpload({ file, onError }) {
 .expand-events { margin-top: 7px; padding: 4px 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 11px; }
 
 .sidebar-footer { padding: 11px 15px 13px; border-top: 1px solid var(--border-subtle); }
+.student-portal { width: 100%; min-height: 44px; margin-bottom: 10px; }
 .footer-row + .footer-row { margin-top: 9px; }
 .footer-row a { flex-shrink: 0; color: var(--accent); font-size: 11px; text-underline-offset: 3px; }
 .model-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

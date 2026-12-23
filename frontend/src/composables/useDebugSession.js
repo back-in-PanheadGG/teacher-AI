@@ -1,5 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { buildSandboxEventsUrl, sandboxApi } from '../api/endpoints'
+import { getStudentId, studentHttp } from '../student/api/studentApi'
+import { parseRoute } from '../student/kernel/studentRouter'
 import { sourceLines, suggestedBreakpoints } from '../kernel/lessonKernel'
 import { useEventStream } from './useEventStream'
 import { useRevisionGuard } from './useRevisionGuard'
@@ -10,7 +12,23 @@ export const debugCommands = [
   { command: 'CONTINUE', label: '继续' },
 ]
 
+const studentSessionPath = id => '/code-sessions/' + encodeURIComponent(id)
+const studentSandboxApi = {
+  createSession: payload => studentHttp.post('/code-sessions', payload),
+  sendCommand: (id, payload) => studentHttp.post(studentSessionPath(id) + '/commands', payload),
+  closeSession: id => studentHttp.delete(studentSessionPath(id)),
+}
+
+function studentEventsUrl(id) {
+  const params = new URLSearchParams({ role: 'STUDENT', studentId: getStudentId() })
+  return '/api' + studentSessionPath(id) + '/events?' + params
+}
+
 export function useDebugSession(getContext) {
+  // Keep the original client for STOP and DELETE even after navigation changes the hash.
+  const student = parseRoute(window.location.hash, window.location.search).name !== 'teacher'
+  const api = student ? studentSandboxApi : sandboxApi
+  const eventsUrl = student ? studentEventsUrl : buildSandboxEventsUrl
   const { connect, connected, disconnect, error: streamError } = useEventStream()
   const guard = useRevisionGuard()
   const sessionId = ref('')
@@ -74,13 +92,13 @@ export function useDebugSession(getContext) {
     const revision = guard.current()
     starting.value = true
     try {
-      const session = await sandboxApi.createSession({
+      const session = await api.createSession({
         versionId,
         codeBlockId: blockId,
         ...(variant && { customCode: variant.sourceCode, language: payload.language }),
       })
       if (!guard.isCurrent(revision)) {
-        await sandboxApi.closeSession(session.sessionId)
+        await api.closeSession(session.sessionId)
         return
       }
       sessionId.value = session.sessionId
@@ -92,7 +110,7 @@ export function useDebugSession(getContext) {
       debugStdout.value = ''
       debugLastMsg.value = simulated.value ? '模拟调试已就绪。' : '沙箱已就绪，可以运行或单步执行。'
       const streamOpening = waitForStream()
-      connect(buildSandboxEventsUrl(session.sessionId), { debug_event: receiveDebugEvent })
+      connect(eventsUrl(session.sessionId), { debug_event: receiveDebugEvent })
       if (!await streamOpening || !guard.isCurrent(revision)) return
       await sendDebugCmd('SET_BREAKPOINT', true)
       if (autoRun && guard.isCurrent(revision)) await sendDebugCmd('RUN')
@@ -125,7 +143,7 @@ export function useDebugSession(getContext) {
     const eventCount = receivedEvents
     pendingCommand.value = command
     try {
-      const ack = await sandboxApi.sendCommand(id, {
+      const ack = await api.sendCommand(id, {
         command,
         breakpoints: command === 'SET_BREAKPOINT' ? breakpoints.value : undefined,
       })
@@ -169,9 +187,9 @@ export function useDebugSession(getContext) {
     debugStatus.value = 'STOPPED'
     try {
       try {
-        await sandboxApi.sendCommand(id, { command: 'STOP' })
+        await api.sendCommand(id, { command: 'STOP' })
       } finally {
-        await sandboxApi.closeSession(id)
+        await api.closeSession(id)
       }
     } catch (error) {
       console.warn('关闭沙箱会话失败', error)

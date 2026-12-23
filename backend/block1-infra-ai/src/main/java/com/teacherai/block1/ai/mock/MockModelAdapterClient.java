@@ -27,6 +27,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * 全局 Mock 模型与语音适配器：
@@ -55,7 +57,8 @@ public class MockModelAdapterClient implements ModelAdapterClient {
         long start = System.currentTimeMillis();
         String lastUserMsg = "";
         if (req != null && req.messages() != null && !req.messages().isEmpty()) {
-            lastUserMsg = req.messages().get(req.messages().size() - 1).content();
+            var last = req.messages().get(req.messages().size() - 1);
+            if (last != null && last.content() != null) lastUserMsg = last.content();
         }
         String reply = "[Mock AI] 已收到您的教学备课需求（" + abbreviate(lastUserMsg, 40)
                 + "）。建议结合课件中的核心定义与图解案例展开，并安排 10 分钟课堂代码演示互动。";
@@ -67,6 +70,116 @@ public class MockModelAdapterClient implements ModelAdapterClient {
                 Math.max(16, lastUserMsg.length())
         );
         return reply;
+    }
+
+    @Override
+    public String streamChat(ChatRequest request, Consumer<String> onDelta) {
+        long start = System.currentTimeMillis();
+        String question = "";
+        if (request != null && request.messages() != null) {
+            for (int i = request.messages().size() - 1; i >= 0; i--) {
+                var message = request.messages().get(i);
+                if (message != null && "user".equalsIgnoreCase(message.role()) && message.content() != null) {
+                    question = message.content().strip();
+                    break;
+                }
+            }
+        }
+        String scene = request == null || request.scene() == null ? "CHAT" : request.scene();
+        String reply = teachingAnswer(scene, question);
+        if (reply == null) {
+            reply = chat(request); // chat already records the call.
+        } else {
+            modelLogService.recordSuccess(request.projectId(), scene, MOCK_MODEL_NAME,
+                    System.currentTimeMillis() - start, Math.max(16, question.length()));
+        }
+        if (onDelta != null) {
+            for (String clause : reply.split("(?<=[，。！？；\\n])")) {
+                onDelta.accept(clause);
+            }
+        }
+        return reply;
+    }
+
+    private static String teachingAnswer(String scene, String question) {
+        if (question.contains("二分查找") || question.contains("折半查找")
+                || question.matches("(?is).*(?<![a-z_])mid(?![a-z_]).*") || question.contains("死循环")) {
+            return """
+                    **结论** 在升序数组中用闭区间 [left, right] 查找目标，循环条件是 left <= right。
+                    **原因** 若 nums[mid] < target，索引不超过 mid 的值都太小，所以令 left = mid + 1。若中点值太大，就令 right = mid - 1。相等时直接返回 mid。
+                    **反例** 在 [2, 5] 中找 5，left=0，right=1，向下取整得到 mid=0。写成 left = mid 会重复同一区间，导致死循环。改用 mid+1 后下一轮就能命中下标 1。
+                    **自检** 每次未命中都要缩小区间，当 left > right 时说明目标不存在。""";
+        }
+        if (isNonProgramming(question) || question.contains("意象") || question.contains("比喻")
+                || question.contains("静夜思") || question.contains("求导")) {
+            var example = subjectExample(question);
+            return "**要点** " + example.explanation() + "\n**试一试** " + example.question()
+                    + "\n**解析** " + example.correct() + "。" + example.reason();
+        }
+        if (scene.matches("(?i).*(QA|Q_A|TUTOR|答疑).*")) {
+            return "请补充原题或课文片段，并标出卡住的步骤。\n可以先列出已知条件和目标，再指出哪一步缺少依据。";
+        }
+        return null;
+    }
+
+    private static final Pattern SUBJECT = Pattern.compile(
+            "数学|语文|古诗|诗词|文学|历史|英语|微积分|线性代数|概率|哲学|思政|物理|化学|生物|地理|散文|红楼梦|函数|导数");
+    private static final Pattern PROGRAMMING = Pattern.compile(
+            "代码|编程|Python|Java|C\\+\\+|算法|数据结构|链表|排序|查找|调试|沙箱|程序|二叉树|线性表", Pattern.CASE_INSENSITIVE);
+
+    private static boolean isNonProgramming(String topic) {
+        return topic != null && SUBJECT.matcher(topic).find() && !PROGRAMMING.matcher(topic).find();
+    }
+
+    private record Example(String explanation, String question, String correct, String distractor, String reason) {}
+
+    private static Example subjectExample(String topic) {
+        if (topic.matches("(?s).*(导数|微积分|求导).*")) {
+            return new Example("导数是平均变化率的极限。例如 f(x)=x² 在 x=2 处的差商为 ((2+h)²−4)/h=4+h（h≠0）。",
+                    "当 h 趋于 0 时，切线斜率是多少？", "4", "0", "4+h 趋于 4，这就是该点的瞬时变化率。");
+        }
+        if (topic.contains("线性代数")) {
+            return new Example("若一个向量可由其余向量线性表示，这组向量就线性相关。",
+                    "(1,2) 与 (2,4) 是否线性相关？", "相关", "无关", "第二个向量是第一个向量的两倍。");
+        }
+        if (topic.contains("概率")) {
+            return new Example("等可能的有限样本空间中，事件概率等于有利结果数除以全部结果数。",
+                    "掷一次均匀六面骰子，出现偶数的概率是多少？", "1/2", "1/6", "2、4、6 共占六种结果中的三种。");
+        }
+        if (topic.contains("二次函数")) {
+            return new Example("二次函数可以通过配方找顶点。例如 y=x²−4x+5=(x−2)²+1。",
+                    "当 x 为实数时，这个函数的最小值是多少？", "1", "0", "平方项非负，且在 x=2 时为零。");
+        }
+        if (topic.contains("函数") || topic.contains("数学")) {
+            return new Example("函数要求定义域中的每个输入都有唯一的输出。不同输入可以对应相同输出。",
+                    "在实数范围内，y=x² 是 x 的函数吗？", "是", "否", "虽然 2 和 −2 的平方都是 4，但每个输入的平方都是唯一的。");
+        }
+        if (topic.contains("英语")) {
+            return new Example("一般现在时的肯定句中，主语为第三人称单数时，实义动词通常加 s 或 es。",
+                    "She ___ to school every day. 应填什么？", "goes", "go", "She 是第三人称单数，go 的对应形式是 goes。");
+        }
+        if (topic.contains("历史")) {
+            return new Example("解读史料时，要核对记录者、成文时间与写作目的，并用独立材料交叉验证。",
+                    "两篇文章转引同一本日记，能算两份独立证据吗？", "不能", "能", "两者共用同一来源，可能重复相同的偏差。");
+        }
+        if (topic.contains("红楼梦")) {
+            return new Example("《红楼梦》中，林黛玉葬花的动作把惜花之情与对自身命运的感慨联系起来。",
+                    "分析葬花情节时，哪种依据更直接？", "人物的动作和诗句", "读者对花色的偏好", "动作和语言能为人物心理的解读提供文本依据。");
+        }
+        if (topic.contains("比喻")) {
+            return new Example("比喻借两种事物的相似之处来描写对象。例如“月亮像银盘”突出了圆润和明亮。",
+                    "“他像他哥哥”一定是比喻吗？", "不一定", "一定是", "这句话可能只在比较两个人的相貌。");
+        }
+        if (topic.contains("散文")) {
+            return new Example("分析散文线索时，可以追踪反复出现的事物，比较它在不同段落中承载的情感。",
+                    "判断某个物件是否为全文线索，哪条证据更有力？", "它串联了多个场景和情感变化", "它只在标题中出现", "线索要能解释段落之间的联系。");
+        }
+        if (topic.matches("(?s).*(语文|古诗|诗词|文学|意象|静夜思).*")) {
+            return new Example("意象是融入情感的具体形象。读《静夜思》时，把“明月”和“低头思故乡”连起来，才能看出月色引发的思乡之情。",
+                    "能否只凭一个“月”字断定诗人思乡？", "不能", "能", "同一意象可传达不同情感，应结合上下文判断。");
+        }
+        return new Example("研究「" + topic + "」时，先区分观察到的事实与对事实的解释，再检查证据。",
+                "仅凭两个现象同时出现，能确定因果关系吗？", "不能", "能", "两者可能受到同一个因素的影响。");
     }
 
     @Override
@@ -173,7 +286,11 @@ public class MockModelAdapterClient implements ModelAdapterClient {
 
     /** Read the same wizard fields as the UI and retain earlier answers for follow-up turns. */
     private IntentSnapshotDTO extractDemoIntent(JsonNode context) {
-        IntentSnapshotDTO previous = objectMapper.treeToValue(context.get("currentIntent"), IntentSnapshotDTO.class);
+        var draft = objectMapper.createObjectNode().put("needCodeDemo", false);
+        if (context.path("currentIntent") instanceof tools.jackson.databind.node.ObjectNode current) {
+            draft.setAll(current);
+        }
+        IntentSnapshotDTO previous = objectMapper.treeToValue(draft, IntentSnapshotDTO.class);
         String text = context.path("latestUserMessage").asString("").strip();
         Map<String, String> fields = new java.util.HashMap<>();
         text.lines().forEach(line -> {
@@ -183,10 +300,13 @@ public class MockModelAdapterClient implements ModelAdapterClient {
         String topic = fields.get("课题");
         if (topic == null) {
             topic = previous.topic();
-            if (text.contains("二叉树")) topic = text.contains("遍历") ? "二叉树遍历" : "二叉树";
+            if (text.contains("二分查找")) topic = "二分查找";
+            else if (text.contains("二叉树")) topic = text.contains("遍历") ? "二叉树遍历" : "二叉树";
             else if (text.contains("线性表对比")) topic = "线性表对比";
             else if (text.contains("单链表")) topic = "单链表的基本操作";
-            else if (topic == null) topic = text.lines().findFirst().orElse("");
+            else if (topic == null || (fields.isEmpty() && isNonProgramming(text))) {
+                topic = text.lines().findFirst().orElse("");
+            }
         }
         String audience = fields.get("授课对象");
         if (audience == null) {
@@ -196,14 +316,22 @@ public class MockModelAdapterClient implements ModelAdapterClient {
             else if (text.contains("大一")) audience = "本科一年级学生";
         }
         Integer duration = previous.durationMinutes();
-        var minutes = java.util.regex.Pattern.compile("(?<!\\d)(\\d{1,6})\\s*(?:分钟|min)")
+        var minutes = Pattern.compile("(?<!\\d)(\\d{1,6})\\s*(?:分钟|min)")
                 .matcher(fields.getOrDefault("课时时长", text));
         if (minutes.find()) duration = Integer.parseInt(minutes.group(1));
         String lab = fields.getOrDefault("课堂实验", text);
-        boolean needCode = previous.needCodeDemo() || lab.contains("代码") || lab.contains("调试")
+        boolean binary = topic.contains("二分查找");
+        boolean needCode = (previous.needCodeDemo() && !isNonProgramming(topic))
+                || (binary && !topic.equals(previous.topic()))
+                || lab.contains("代码") || lab.contains("调试")
+                || (fields.containsKey("课堂实验") && lab.matches(".*(开启|启用|需要|是).*"))
                 || lab.toLowerCase(java.util.Locale.ROOT).contains("python");
-        if (lab.matches("(?s).*(纯讲义|(?:无需|不用|不需要|不要|无|关闭)(?:互动)?(?:代码|实验|调试)).*")) needCode = false;
-        List<String> points = topic.isBlank() ? List.of() : List.of(topic + "的核心概念", topic + "的应用实例");
+        if (lab.matches("(?is).*(纯讲义|(?:无需|不用|不需要|不要|无|关闭|不开启)\\s*(?:互动|课堂|Python)?\\s*(?:代码|实验|调试)).*")
+                || (fields.containsKey("课堂实验") && lab.matches("(?:否|关闭|不需要|不开启|无)[。！]?"))) {
+            needCode = false;
+        }
+        List<String> points = binary ? List.of("有序数组与闭区间", "中点比较与边界更新", "死循环排查")
+                : topic.isBlank() ? List.of() : List.of(topic + "的核心概念", topic + "的应用实例");
         return new IntentSnapshotDTO(topic, audience, duration, points, List.of(), needCode, List.of(),
                 fields.get("学生起点"), fields.get("课堂易错点"), fields.get("预期学习成果"));
     }
@@ -227,6 +355,10 @@ public class MockModelAdapterClient implements ModelAdapterClient {
 
     private LessonCandidateDTO buildMockLessonCandidate(String topic, String audience, int duration,
                                                         boolean needCodeDemo, List<EvidenceChunkDTO> evidence) {
+        boolean binary = topic != null && topic.contains("二分查找");
+        if (binary || (isNonProgramming(topic) && !needCodeDemo)) {
+            return exampleLesson(topic, audience, duration, binary, needCodeDemo, evidence);
+        }
         String pythonCode = """
                 class Node:
                     def __init__(self, val, nxt=None):
@@ -264,16 +396,9 @@ public class MockModelAdapterClient implements ModelAdapterClient {
         String knowledge = linkedListTopic
                 ? "每个结点由数据域 `val` 与后继指针域 `next` 构成。插入新结点 `s` 到 `p` 之后时，先执行 `s.next = p.next`，再执行 `p.next = s`。"
                 : "选取核心概念，依次介绍定义、适用条件和例子。";
-        if (!evidence.isEmpty()) {
-            StringBuilder reference = new StringBuilder(knowledge).append("\n\n### 检索到的课件片段\n");
-            for (EvidenceChunkDTO chunk : evidence) {
-                reference.append("\n> ").append(chunk.content().replace("\n", "\n> ")).append("\n");
-            }
-            knowledge = reference.toString();
-        }
-        blocks.add(new LessonBlockDTO("blk_kp_01", BlockType.KNOWLEDGE,
+        blocks.add(knowledgeBlock(
                 linkedListTopic ? "二、核心讲授：单链表结点定义与插删指针顺序" : "二、核心讲授：" + topic,
-                knowledge, null, evidence.stream().map(EvidenceChunkDTO::chunkId).distinct().toList()));
+                knowledge, evidence));
         if (needCodeDemo) {
             objectives.add("能够通过断点调试观察遍历中的累加过程");
             blocks.add(new LessonBlockDTO("blk_code_01", BlockType.CODE,
@@ -296,6 +421,67 @@ public class MockModelAdapterClient implements ModelAdapterClient {
                         : "用自己的话复述「" + topic + "」的核心概念，并给出一个应用场景。",
                 null, List.of()));
         return new LessonCandidateDTO(topic + "（" + duration + " 分钟教案）", objectives, audience, duration, blocks);
+    }
+
+    private static LessonBlockDTO knowledgeBlock(String title, String knowledge, List<EvidenceChunkDTO> evidence) {
+        if (!evidence.isEmpty()) {
+            StringBuilder reference = new StringBuilder(knowledge).append("\n\n### 检索到的课件片段\n");
+            for (EvidenceChunkDTO chunk : evidence) {
+                reference.append("\n> ").append(chunk.content().replace("\n", "\n> ")).append("\n");
+            }
+            knowledge = reference.toString();
+        }
+        return new LessonBlockDTO("blk_kp_01", BlockType.KNOWLEDGE, title, knowledge, null,
+                evidence.stream().map(EvidenceChunkDTO::chunkId).distinct().toList());
+    }
+
+    private static LessonCandidateDTO exampleLesson(String topic, String audience, int duration, boolean binary,
+                                                     boolean needCode, List<EvidenceChunkDTO> evidence) {
+        Example example = binary ? new Example(
+                "在升序数组的闭区间 [left, right] 内比较中点值。若偏小，令 left = mid + 1；若偏大，令 right = mid - 1。相等时返回下标，区间为空时返回 -1。",
+                "在 [2, 5] 中查找 5，首次比较后 left 应等于几？", "1", "0",
+                "下标 0 的值 2 太小，保留它会让区间不变，导致死循环。") : subjectExample(topic);
+        List<LessonBlockDTO> blocks = new ArrayList<>();
+        blocks.add(new LessonBlockDTO("blk_intro_01", BlockType.INTRO, "导入：" + topic,
+                example.question() + "先独立预测，再说出你的依据。", null, List.of()));
+        blocks.add(knowledgeBlock("核心讲授：" + topic, example.explanation(), evidence));
+        if (binary && needCode) blocks.add(binarySearchLab());
+        blocks.add(new LessonBlockDTO("blk_predict_01", BlockType.EXERCISE, "检验预测",
+                example.question(), null, List.of(), "课堂自测", null,
+                new ExercisePayloadDTO(example.question(),
+                        List.of(new ExerciseOptionDTO("A", example.correct()), new ExerciseOptionDTO("B", example.distractor())),
+                        "A", example.reason(), "回顾核心讲授中的判断条件。"), List.of()));
+        blocks.add(new LessonBlockDTO("blk_summary_01", BlockType.SUMMARY, "课堂小结",
+                example.reason() + "请再举一个例子说明「" + topic + "」中的这一规律。", null, List.of()));
+        return new LessonCandidateDTO(topic + "（" + duration + " 分钟教案）",
+                List.of("解释「" + topic + "」的关键概念", "用实例验证判断并说明依据"), audience, duration, blocks);
+    }
+
+    private static LessonBlockDTO binarySearchLab() {
+        String code = """
+                def binary_search(nums, target):
+                    left, right = 0, len(nums) - 1
+                    while left <= right:
+                        mid = (left + right) // 2
+                        if nums[mid] == target:
+                            return mid
+                        if nums[mid] < target:
+                            left = mid + 1
+                        else:
+                            right = mid - 1
+                    return -1
+
+                print(binary_search([2, 5], 5))
+                """;
+        CodeVariantDTO variant = new CodeVariantDTO("keep-mid", "left = mid 死循环实验",
+                "第 8 行保留已经排除的中点。", code.replace("left = mid + 1", "left = mid"), List.of(8),
+                "基准输出 1。变体中 left 和 mid 始终为 0，区间 [0, 1] 重复，请单步观察两轮后停止。");
+        return new LessonBlockDTO("blk_code_01", BlockType.CODE, "二分查找：边界对照实验",
+                "在第 4、8、10 行设置断点，记录每轮左右边界。变体会死循环，请单步执行两轮后停止。",
+                new CodePayloadDTO("python", code, List.of(4, 8, 10), List.of(variant), "python demo.py"),
+                List.of(), "断点实验", "TIP", null,
+                List.of(new TermGlossDTO("闭区间", "左右端点都是候选下标。", "[0, 1] 包含两个下标。"),
+                        new TermGlossDTO("中点 mid", "左右下标平均值向下取整。", "0 和 1 的中点下标取 0。")));
     }
 
     private float[] deterministicVector(String text, int dim) {

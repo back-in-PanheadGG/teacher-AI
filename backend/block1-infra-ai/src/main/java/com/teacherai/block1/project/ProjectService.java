@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 备课项目应用服务，同时作为 {@link ProjectOwnershipChecker} 契约实现对外提供跨模块只读归属校验。
@@ -96,6 +97,14 @@ public class ProjectService implements ProjectOwnershipChecker {
                 now,
                 now
         ));
+    }
+
+    @Override
+    public Optional<ProjectDTO> findProjectById(String projectId) {
+        if (projectId == null || projectId.isBlank()) {
+            return Optional.empty();
+        }
+        return projectRepository.findById(projectId).map(this::toDto);
     }
 
     private ProjectDTO toDto(SysProjectEntity e) {
