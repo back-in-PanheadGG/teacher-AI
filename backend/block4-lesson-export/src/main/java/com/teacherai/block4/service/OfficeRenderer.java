@@ -37,6 +37,7 @@ import org.apache.poi.xwpf.usermodel.XWPFRun;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
+import org.openxmlformats.schemas.drawingml.x2006.main.CTTableCell;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTShd;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STShd;
 
@@ -45,6 +46,7 @@ import java.awt.Dimension;
 import java.awt.Rectangle;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -103,7 +105,7 @@ final class OfficeRenderer {
             coverTitle.setSpacingAfter(120);
             setKeepNext(coverTitle);
             XWPFRun titleRun = coverTitle.createRun();
-            titleRun.setText(orDefault(lesson.title(), "未命名课时"));
+            titleRun.setText(sanitizeXmlText(orDefault(lesson.title(), "未命名课时")));
             titleRun.setBold(true);
             titleRun.setFontFamily(FONT_BODY);
             titleRun.setFontSize(24);
@@ -112,7 +114,7 @@ final class OfficeRenderer {
             XWPFParagraph versionPara = doc.createParagraph();
             versionPara.setSpacingAfter(200);
             XWPFRun versionRun = versionPara.createRun();
-            versionRun.setText("第 " + lesson.versionNo() + " 版");
+            versionRun.setText(sanitizeXmlText("第 " + lesson.versionNo() + " 版"));
             versionRun.setFontFamily(FONT_BODY);
             versionRun.setFontSize(11);
             versionRun.setColor(HEX_MUTED);
@@ -272,6 +274,10 @@ final class OfficeRenderer {
         }
         int totalRows = 1 + table.rows().size();
         XWPFTable xtable = doc.createTable(totalRows, cols);
+        var grid = xtable.getCTTbl().addNewTblGrid();
+        for (int c = 0; c < cols; c++) {
+            grid.addNewGridCol().setW(BigInteger.valueOf(9000 / cols));
+        }
         xtable.setWidth("100%");
 
         XWPFTableRow headerRow = xtable.getRow(0);
@@ -379,7 +385,7 @@ final class OfficeRenderer {
             run.setFontFamily(FONT_CODE);
             run.setFontSize(9.5);
             run.setColor(HEX_INK);
-            run.setText(lines.get(i));
+            run.setText(sanitizeXmlText(lines.get(i)));
         }
     }
 
@@ -389,7 +395,7 @@ final class OfficeRenderer {
         heading.setSpacingAfter(120);
         setKeepNext(heading);
         XWPFRun title = heading.createRun();
-        title.setText(text);
+        title.setText(sanitizeXmlText(text));
         title.setBold(true);
         title.setFontFamily(FONT_BODY);
         title.setFontSize(16);
@@ -413,7 +419,7 @@ final class OfficeRenderer {
             if (span.text().isEmpty()) {
                 continue;
             }
-            String[] parts = span.text().split("\n", -1);
+            String[] parts = span.text().replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
             for (int i = 0; i < parts.length; i++) {
                 if (i > 0) {
                     para.createRun().addBreak();
@@ -429,11 +435,13 @@ final class OfficeRenderer {
                 run.setBold(forceBold || span.style() == InlineStyle.BOLD || span.style() == InlineStyle.BOLD_ITALIC);
                 run.setItalic(span.style() == InlineStyle.ITALIC || span.style() == InlineStyle.BOLD_ITALIC);
                 if (isCode) {
-                    CTShd shd = run.getCTR().addNewRPr().addNewShd();
+                    var ctr = run.getCTR();
+                    var rpr = ctr.isSetRPr() ? ctr.getRPr() : ctr.addNewRPr();
+                    CTShd shd = rpr.sizeOfShdArray() == 0 ? rpr.addNewShd() : rpr.getShdArray(0);
                     shd.setVal(STShd.CLEAR);
                     shd.setFill(HEX_CODE_BG);
                 }
-                run.setText(parts[i]);
+                run.setText(sanitizeXmlText(parts[i]));
             }
         }
     }
@@ -451,7 +459,7 @@ final class OfficeRenderer {
         run.setColor(color);
         run.setBold(bold);
         run.setItalic(italic);
-        run.setText(text);
+        run.setText(sanitizeXmlText(text));
     }
 
     private static void setKeepNext(XWPFParagraph para) {
@@ -558,6 +566,7 @@ final class OfficeRenderer {
                 addSlideFooter(slides.get(i), orDefault(lesson.title(), "Teacher-AI"), i + 1, slides.size());
             }
 
+            ppt.getProperties().getExtendedProperties().getUnderlyingProperties().setSlides(slides.size());
             ppt.write(bytes);
         }
         return bytes.toByteArray();
@@ -571,20 +580,13 @@ final class OfficeRenderer {
         titleBox.setAnchor(new Rectangle(54, 48, 852, 92));
         titleBox.clearText();
         XSLFTextParagraph tp = titleBox.addNewTextParagraph();
-        XSLFTextRun tr = tp.addNewTextRun();
-        tr.setText(orDefault(lesson.title(), "未命名课时"));
-        tr.setFontFamily(FONT_BODY);
-        tr.setFontSize(28.0);
-        tr.setBold(true);
-        tr.setFontColor(COLOR_TEAL);
+        addPptxPlainRun(tp, orDefault(lesson.title(), "未命名课时"),
+                FONT_BODY, 28.0, COLOR_TEAL, true, false);
 
         XSLFTextParagraph vp = titleBox.addNewTextParagraph();
         vp.setSpaceBefore(6.0);
-        XSLFTextRun vr = vp.addNewTextRun();
-        vr.setText("第 " + lesson.versionNo() + " 版 · AI 互动备课讲义");
-        vr.setFontFamily(FONT_BODY);
-        vr.setFontSize(13.0);
-        vr.setFontColor(COLOR_MUTED);
+        addPptxPlainRun(vp, "第 " + lesson.versionNo() + " 版 · AI 互动备课讲义",
+                FONT_BODY, 13.0, COLOR_MUTED, false, false);
 
         List<String> objectives = lesson.learningObjectives() == null ? List.of() : lesson.learningObjectives();
         if (!objectives.isEmpty()) {
@@ -593,12 +595,7 @@ final class OfficeRenderer {
             body.clearText();
             XSLFTextParagraph h = body.addNewTextParagraph();
             h.setSpaceAfter(8.0);
-            XSLFTextRun hr = h.addNewTextRun();
-            hr.setText("学习目标");
-            hr.setFontFamily(FONT_BODY);
-            hr.setFontSize(17.0);
-            hr.setBold(true);
-            hr.setFontColor(COLOR_SUBHEADING);
+            addPptxPlainRun(h, "学习目标", FONT_BODY, 17.0, COLOR_SUBHEADING, true, false);
 
             for (String obj : objectives) {
                 if (obj == null || obj.isBlank()) {
@@ -611,6 +608,7 @@ final class OfficeRenderer {
                 addPptxPlainRun(p, "• ", FONT_BODY, 15.0, COLOR_TEAL, true, false);
                 addPptxInlineSpans(p, MarkdownBlockParser.parseInline(obj.trim()), 15.0, COLOR_INK, false);
             }
+            ensureParagraph(body);
         }
     }
 
@@ -700,6 +698,45 @@ final class OfficeRenderer {
                 addPptxInlineSpans(p, quote.spans(), 14.5, COLOR_MUTED, false);
             }
         }
+        ensureParagraph(box);
+    }
+
+    private static void ensureParagraph(XSLFTextBox box) {
+        if (box.getTextParagraphs().isEmpty()) {
+            box.addNewTextParagraph();
+        }
+    }
+
+    private static String sanitizeXmlText(String text) {
+        if (text == null) {
+            return "";
+        }
+        StringBuilder result = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            if (cp == 0x09 || cp == 0x0A || cp == 0x0D
+                    || (cp >= 0x20 && cp <= 0xD7FF)
+                    || (cp >= 0xE000 && cp <= 0xFFFD)
+                    || (cp >= 0x10000 && cp <= 0x10FFFF)) {
+                result.appendCodePoint(cp);
+            }
+            i += Character.charCount(cp);
+        }
+        return result.toString();
+    }
+
+    private static XSLFTextParagraph resetTableCellTextBody(XSLFTableCell cell) {
+        cell.clearText();
+        // POI 5.4.1 creates an empty txBody for new cells. Properties must precede paragraphs.
+        CTTableCell tc = (CTTableCell) cell.getXmlObject();
+        var body = tc.isSetTxBody() ? tc.getTxBody() : tc.addNewTxBody();
+        if (body.getBodyPr() == null) {
+            body.addNewBodyPr();
+        }
+        if (!body.isSetLstStyle()) {
+            body.addNewLstStyle();
+        }
+        return cell.addNewTextParagraph();
     }
 
     private static void renderPptxTableSlide(XMLSlideShow ppt, String title, TableBlock table) {
@@ -727,8 +764,7 @@ final class OfficeRenderer {
             for (int c = 0; c < cols; c++) {
                 XSLFTableCell cell = hRow.addCell();
                 cell.setFillColor(COLOR_TABLE_HEADER);
-                cell.clearText();
-                XSLFTextParagraph p = cell.addNewTextParagraph();
+                XSLFTextParagraph p = resetTableCellTextBody(cell);
                 addPptxInlineSpans(p, table.headers().get(c), 13.0, COLOR_TEAL, true);
             }
             for (int r = 0; r < slice.size(); r++) {
@@ -740,8 +776,7 @@ final class OfficeRenderer {
                     if (r % 2 == 1) {
                         cell.setFillColor(COLOR_TABLE_ALT);
                     }
-                    cell.clearText();
-                    XSLFTextParagraph p = cell.addNewTextParagraph();
+                    XSLFTextParagraph p = resetTableCellTextBody(cell);
                     List<InlineSpan> spans = c < rowData.size() ? rowData.get(c) : List.of();
                     addPptxInlineSpans(p, spans, 12.5, COLOR_INK, false);
                 }
@@ -778,12 +813,10 @@ final class OfficeRenderer {
             for (int i = start; i < end; i++) {
                 XSLFTextParagraph p = codeBox.addNewTextParagraph();
                 p.setSpaceAfter(1.5);
-                XSLFTextRun run = p.addNewTextRun();
-                run.setText(lines.get(i).isEmpty() ? " " : lines.get(i));
-                run.setFontFamily(FONT_CODE);
-                run.setFontSize(12.5);
-                run.setFontColor(COLOR_INK);
+                addPptxPlainRun(p, lines.get(i).isEmpty() ? " " : lines.get(i),
+                        FONT_CODE, 12.5, COLOR_INK, false, false);
             }
+            ensureParagraph(codeBox);
         }
     }
 
@@ -793,12 +826,8 @@ final class OfficeRenderer {
         header.setAnchor(new Rectangle(48, 22, 864, 58));
         header.clearText();
         XSLFTextParagraph p = header.addNewTextParagraph();
-        XSLFTextRun run = p.addNewTextRun();
-        run.setText(truncateCodePoints(heading, 34));
-        run.setFontFamily(FONT_BODY);
-        run.setFontSize(22.0);
-        run.setBold(true);
-        run.setFontColor(COLOR_TEAL);
+        addPptxPlainRun(p, truncateCodePoints(heading, 34),
+                FONT_BODY, 22.0, COLOR_TEAL, true, false);
     }
 
     private static void addAccentBar(XSLFSlide slide) {
@@ -812,11 +841,8 @@ final class OfficeRenderer {
         footer.setAnchor(new Rectangle(48, 504, 864, 24));
         footer.clearText();
         XSLFTextParagraph p = footer.addNewTextParagraph();
-        XSLFTextRun run = p.addNewTextRun();
-        run.setText(truncateCodePoints(lessonTitle, 40) + "    |    " + index + " / " + total);
-        run.setFontFamily(FONT_BODY);
-        run.setFontSize(10.0);
-        run.setFontColor(COLOR_MUTED);
+        addPptxPlainRun(p, truncateCodePoints(lessonTitle, 40) + "    |    " + index + " / " + total,
+                FONT_BODY, 10.0, COLOR_MUTED, false, false);
     }
 
     private static void addPptxInlineSpans(XSLFTextParagraph para,
@@ -829,13 +855,11 @@ final class OfficeRenderer {
                 continue;
             }
             boolean isCode = span.style() == InlineStyle.CODE;
-            XSLFTextRun run = para.addNewTextRun();
-            run.setText(span.text());
-            run.setFontFamily(isCode ? FONT_CODE : FONT_BODY);
-            run.setFontSize(isCode ? Math.max(11.0, fontSize - 1.0) : fontSize);
-            run.setFontColor(isCode ? COLOR_CODE_TEXT : defaultColor);
-            run.setBold(forceBold || span.style() == InlineStyle.BOLD || span.style() == InlineStyle.BOLD_ITALIC);
-            run.setItalic(span.style() == InlineStyle.ITALIC || span.style() == InlineStyle.BOLD_ITALIC);
+            addPptxPlainRun(para, span.text(), isCode ? FONT_CODE : FONT_BODY,
+                    isCode ? Math.max(11.0, fontSize - 1.0) : fontSize,
+                    isCode ? COLOR_CODE_TEXT : defaultColor,
+                    forceBold || span.style() == InlineStyle.BOLD || span.style() == InlineStyle.BOLD_ITALIC,
+                    span.style() == InlineStyle.ITALIC || span.style() == InlineStyle.BOLD_ITALIC);
         }
     }
 
@@ -846,13 +870,22 @@ final class OfficeRenderer {
                                         Color color,
                                         boolean bold,
                                         boolean italic) {
-        XSLFTextRun run = para.addNewTextRun();
-        run.setText(text);
-        run.setFontFamily(fontFamily);
-        run.setFontSize(fontSize);
-        run.setFontColor(color);
-        run.setBold(bold);
-        run.setItalic(italic);
+        String[] lines = sanitizeXmlText(text).replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) {
+                para.addLineBreak();
+            }
+            if (lines[i].isEmpty()) {
+                continue;
+            }
+            XSLFTextRun run = para.addNewTextRun();
+            run.setText(lines[i]);
+            run.setFontFamily(fontFamily);
+            run.setFontSize(fontSize);
+            run.setFontColor(color);
+            run.setBold(bold);
+            run.setItalic(italic);
+        }
     }
 
     private static int estimatePptxWeight(MdBlock block) {
