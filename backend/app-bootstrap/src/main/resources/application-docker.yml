@@ -30,6 +30,8 @@ teacherai:
 app:
   ai:
     mock: ${TEACHERAI_MOCK_AI:false}
+  sandbox:
+    python: ${SANDBOX_PYTHON:python3}
   infra:
     auth-mode: ${AUTH_MODE:demo}
     allow-demo-fallback: ${ALLOW_DEMO_FALLBACK:true}

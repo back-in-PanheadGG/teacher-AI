@@ -29,9 +29,10 @@ ENV TZ=Asia/Shanghai \
     SPRING_PROFILES_ACTIVE=docker \
     STORAGE_ROOT=/app/storage
 
-# 安装 Block 5 Python 沙箱所需的受控 Python 3 运行时、curl 探活工具与时区数据
+# 安装 Block 5 Python 沙箱所需的受控 Python 3 运行时、curl 探活工具与时区数据，并建立 python -> python3 软链
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 curl tzdata ca-certificates \
+    && ln -sf /usr/bin/python3 /usr/bin/python \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 
