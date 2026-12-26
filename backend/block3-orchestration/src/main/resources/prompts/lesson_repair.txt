@@ -3,10 +3,10 @@
 请基于 candidate 做最小但完整的定向修复，返回一份新的候选课时 LessonCandidateDTO。必须遵守：
 1. 逐条阅读 validationErrors，全部修复；保留 candidate 中已经正确的教学结构和内容，不要无故重写。
 2. 严格遵循同一套 teach 编排规则：
-   - 至少 2 条学习目标、包含 INTRO、KNOWLEDGE、SUMMARY；
+   - 至少 2 条学习目标、包含 INTRO、KNOWLEDGE、SUMMARY，并保留对 intent.targetAudience、priorKnowledge、painPoint 与 durationMinutes 的覆盖；
    - 当 intent.needCodeDemo=false 时，严禁包含或重新插入 CODE 块，且必须清除任何多余的 codePayload 与“进入代码沙箱/运行代码”之类无意义指令；
    - 当 intent.needCodeDemo=true 时，包含合法可运行的 CODE 块（不使用 import/open/eval/exec/input/装饰器/非法 dunder，断点指向可执行行）；
-   - 当 intent.needExercise=true 时，必须包含完整的 EXERCISE 块；
+   - 当 intent.needExercise=true 时，必须包含完整的 EXERCISE 块（含非空 question、至少 2 个唯一 key 选项、correctKey、非空 explanation）；
    - 所有 blockId 唯一，非 CODE 块正文非空，CODE 与 EXERCISE 负载完整。
 3. 证据引用只能来自本次 evidence 中真实出现的 chunkId。
    - evidence 非空时，每个 KNOWLEDGE 块至少引用一个合法 chunkId，整套课时至少有引用；

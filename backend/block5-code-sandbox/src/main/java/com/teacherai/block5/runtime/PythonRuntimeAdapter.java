@@ -60,9 +60,21 @@ public final class PythonRuntimeAdapter implements DebugRuntimeAdapter {
                 var reply = worker.exchange(new DebugCommandRequest(req.command(), points));
                 status = reply.status();
                 if (!"PAUSED".equals(status)) stopWorker();
-                sink.accept(new DebugEventDTO(id, DebugEventType.valueOf(status), reply.line(), reply.values(),
+                DebugEventType eventType = parseEventType(status);
+                sink.accept(new DebugEventDTO(id, eventType, reply.line(), reply.values(),
                         reply.output(), reply.message()));
             }
+        }
+    }
+
+    private static DebugEventType parseEventType(String rawStatus) {
+        if (rawStatus == null || rawStatus.isBlank()) {
+            return DebugEventType.ERROR;
+        }
+        try {
+            return DebugEventType.valueOf(rawStatus);
+        } catch (IllegalArgumentException unknown) {
+            return DebugEventType.ERROR;
         }
     }
 

@@ -41,7 +41,7 @@ public class SysAsyncTaskEntity {
     private String message;
 
     @Lob
-    @Column(name = "payload_json", columnDefinition = "TEXT")
+    @Column(name = "payload_json", columnDefinition = "LONGTEXT")
     private String payloadJson;
 
     @Column(name = "created_at", nullable = false)

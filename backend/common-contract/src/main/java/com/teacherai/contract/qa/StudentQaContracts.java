@@ -67,10 +67,34 @@ public final class StudentQaContracts {
             List<QaCitationDTO> citations,
             boolean evidenceInsufficient,
             String evidenceNotice,
-            Instant createdAt) {
+            Instant createdAt,
+            String speechText,
+            Long firstTokenLatencyMs,
+            Long totalLatencyMs) {
 
         public QaTurnDTO {
             citations = citations == null ? List.of() : List.copyOf(citations);
+        }
+
+        public QaTurnDTO(String turnId,
+                         String conversationId,
+                         String learningSessionId,
+                         String studentId,
+                         String publicationId,
+                         String versionId,
+                         String blockId,
+                         String knowledgePoint,
+                         QaMode mode,
+                         String question,
+                         String inputType,
+                         String answer,
+                         List<QaCitationDTO> citations,
+                         boolean evidenceInsufficient,
+                         String evidenceNotice,
+                         Instant createdAt) {
+            this(turnId, conversationId, learningSessionId, studentId, publicationId, versionId, blockId,
+                    knowledgePoint, mode, question, inputType, answer, citations, evidenceInsufficient,
+                    evidenceNotice, createdAt, null, null, null);
         }
     }
 
@@ -79,6 +103,12 @@ public final class StudentQaContracts {
             String turnId,
             String delta,
             QaTurnDTO turn,
-            String message) {
+            String message,
+            Long firstTokenLatencyMs,
+            Long totalLatencyMs) {
+
+        public QaStreamEventDTO(String eventType, String turnId, String delta, QaTurnDTO turn, String message) {
+            this(eventType, turnId, delta, turn, message, null, null);
+        }
     }
 }

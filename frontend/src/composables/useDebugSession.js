@@ -1,10 +1,13 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { buildSandboxEventsUrl, sandboxApi } from '../api/endpoints'
-import { getStudentId, studentHttp } from '../student/api/studentApi'
+import { sandboxApi } from '../api/endpoints'
+import { buildDebugStreamRequest } from '../api/resourceClient'
+import { studentHttp } from '../student/api/studentApi'
 import { parseRoute } from '../student/kernel/studentRouter'
 import { sourceLines, suggestedBreakpoints } from '../kernel/lessonKernel'
 import { useEventStream } from './useEventStream'
 import { useRevisionGuard } from './useRevisionGuard'
+
+export { buildDebugStreamRequest }
 
 export const debugCommands = [
   { command: 'RUN', label: '运行' },
@@ -19,16 +22,10 @@ const studentSandboxApi = {
   closeSession: id => studentHttp.delete(studentSessionPath(id)),
 }
 
-function studentEventsUrl(id) {
-  const params = new URLSearchParams({ role: 'STUDENT', studentId: getStudentId() })
-  return '/api' + studentSessionPath(id) + '/events?' + params
-}
-
 export function useDebugSession(getContext) {
   // Keep the original client for STOP and DELETE even after navigation changes the hash.
   const student = parseRoute(window.location.hash, window.location.search).name !== 'teacher'
   const api = student ? studentSandboxApi : sandboxApi
-  const eventsUrl = student ? studentEventsUrl : buildSandboxEventsUrl
   const { connect, connected, disconnect, error: streamError } = useEventStream()
   const guard = useRevisionGuard()
   const sessionId = ref('')
@@ -110,7 +107,8 @@ export function useDebugSession(getContext) {
       debugStdout.value = ''
       debugLastMsg.value = simulated.value ? '模拟调试已就绪。' : '沙箱已就绪，可以运行或单步执行。'
       const streamOpening = waitForStream()
-      connect(eventsUrl(session.sessionId), { debug_event: receiveDebugEvent })
+      const streamReq = buildDebugStreamRequest(session.sessionId, student)
+      connect(streamReq.url, { debug_event: receiveDebugEvent }, { transport: 'fetch', headers: streamReq.headers })
       if (!await streamOpening || !guard.isCurrent(revision)) return
       await sendDebugCmd('SET_BREAKPOINT', true)
       if (autoRun && guard.isCurrent(revision)) await sendDebugCmd('RUN')

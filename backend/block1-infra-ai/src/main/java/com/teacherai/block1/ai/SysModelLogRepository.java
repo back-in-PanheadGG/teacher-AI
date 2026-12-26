@@ -2,6 +2,7 @@ package com.teacherai.block1.ai;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -12,4 +13,6 @@ public interface SysModelLogRepository extends JpaRepository<SysModelLogEntity, 
     List<SysModelLogEntity> findTop50ByOrderByCreatedAtDesc();
 
     List<SysModelLogEntity> findTop50ByProjectIdOrderByCreatedAtDesc(String projectId);
+
+    List<SysModelLogEntity> findTop50ByProjectIdInOrderByCreatedAtDesc(Collection<String> projectIds);
 }

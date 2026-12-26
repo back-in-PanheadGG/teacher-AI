@@ -14,6 +14,17 @@ public class InfraProperties {
 
     private String defaultTeacherId = TeacherContext.DEFAULT_TEACHER_ID;
     private boolean requireAuthHeader = false;
+    /**
+     * 身份认证模式：
+     * - {@code demo}：仅限开发/本地演示环境，允许使用客户端请求头或演示默认账号；
+     * - {@code signed}：正式生产默认模式，强制验证服务端签名令牌（Bearer v1.*）或泛雅 HMAC-SHA256 签名；
+     * - {@code trusted-gateway}：可信网关代理模式，强制验证网关共享密钥（X-Gateway-Auth）与可选来源 IP 白名单。
+     */
+    private String authMode = "demo";
+    private String authSigningSecret = "";
+    private String trustedGatewaySecret = "";
+    private List<String> trustedGatewayIps = new ArrayList<>();
+    private boolean allowDemoFallback = true;
     private int sseMaxConnections = 200;
     private long sseTimeoutMs = 1_800_000L;
     private long sseHeartbeatIntervalMs = 25_000L;
@@ -23,6 +34,61 @@ public class InfraProperties {
     private List<String> corsAllowedOrigins = new ArrayList<>(List.of("http://localhost:*", "http://127.0.0.1:*"));
     private String fanyaSigningSecret = "";
     private long fanyaSignatureMaxSkewSeconds = 300L;
+
+    public String getAuthMode() {
+        return authMode;
+    }
+
+    public void setAuthMode(String authMode) {
+        this.authMode = authMode;
+    }
+
+    public String getAuthSigningSecret() {
+        return authSigningSecret;
+    }
+
+    public void setAuthSigningSecret(String authSigningSecret) {
+        this.authSigningSecret = authSigningSecret;
+    }
+
+    public String getTrustedGatewaySecret() {
+        return trustedGatewaySecret;
+    }
+
+    public void setTrustedGatewaySecret(String trustedGatewaySecret) {
+        this.trustedGatewaySecret = trustedGatewaySecret;
+    }
+
+    public List<String> getTrustedGatewayIps() {
+        return trustedGatewayIps;
+    }
+
+    public void setTrustedGatewayIps(List<String> trustedGatewayIps) {
+        this.trustedGatewayIps = trustedGatewayIps;
+    }
+
+    public boolean isAllowDemoFallback() {
+        return allowDemoFallback;
+    }
+
+    public void setAllowDemoFallback(boolean allowDemoFallback) {
+        this.allowDemoFallback = allowDemoFallback;
+    }
+
+    public String effectiveSigningSecret() {
+        if (authSigningSecret != null && !authSigningSecret.isBlank()) {
+            return authSigningSecret.trim();
+        }
+        if (fanyaSigningSecret != null && !fanyaSigningSecret.isBlank()) {
+            return fanyaSigningSecret.trim();
+        }
+        return "";
+    }
+
+    public boolean isStrictAuthEnforced() {
+        String mode = authMode == null ? "demo" : authMode.trim().toLowerCase();
+        return requireAuthHeader || !allowDemoFallback || "signed".equals(mode) || "trusted-gateway".equals(mode);
+    }
 
     public String getDefaultStudentId() {
         return defaultStudentId;

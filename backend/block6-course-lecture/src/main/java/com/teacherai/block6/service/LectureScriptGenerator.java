@@ -1,5 +1,6 @@
 package com.teacherai.block6.service;
 
+import com.teacherai.contract.common.SpeechTextNormalizer;
 import com.teacherai.contract.knowledge.EvidenceChunkDTO;
 import com.teacherai.contract.knowledge.KnowledgeRetrievalService;
 import com.teacherai.contract.lecture.LectureScriptDTO;
@@ -35,11 +36,17 @@ public class LectureScriptGenerator {
         Set<String> allowed = snapshotIds(snapshot);
         var evidence = evidence(snapshot);
         evidence.forEach(chunk -> allowed.add(chunk.chunkId()));
+        int targetDurationMinutes = resolveTargetDurationMinutes(snapshot);
         try {
             String prompt = new ClassPathResource("prompts/lecture_script_generate.txt")
                     .getContentAsString(StandardCharsets.UTF_8);
-            String input = mapper.writeValueAsString(Map.of("snapshot", snapshot,
-                    "subject", text(subject, ""), "evidence", evidence));
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("snapshot", snapshot);
+            payload.put("subject", text(subject, ""));
+            payload.put("targetDurationMinutes", targetDurationMinutes);
+            payload.put("targetAudience", text(snapshot.targetAudience(), ""));
+            payload.put("evidence", evidence);
+            String input = mapper.writeValueAsString(payload);
             var request = StructuredPrompt.of(snapshot.projectId(), "LECTURE_SCRIPT_GENERATE", prompt,
                     input, "{\"segments\":[{\"blockId\":\"...\",\"role\":\"EXPLANATION\",\"spokenText\":\"...\"}]}");
             JsonNode result = model.generateStructured(request, JsonNode.class);
@@ -70,8 +77,77 @@ public class LectureScriptGenerator {
             for (var block : snapshot.blocks()) fallback(snapshot, block, segments);
         }
         Instant now = Instant.now();
+        int narrationSeconds = seconds(segments);
+        TimeAllocationDTO allocation = buildTimeAllocation(targetDurationMinutes, narrationSeconds, segments);
         return new LectureScriptDTO(UUID.randomUUID().toString(), snapshot.projectId(), snapshot.versionId(),
-                snapshot.versionNo(), snapshot.title(), subject, "DRAFT", seconds(segments), segments, now, now);
+                snapshot.versionNo(), snapshot.title(), subject, "DRAFT", narrationSeconds, segments, now, now,
+                targetDurationMinutes, allocation);
+    }
+
+    static int resolveTargetDurationMinutes(LessonSnapshotDTO snapshot) {
+        if (snapshot != null && snapshot.durationMinutes() != null && snapshot.durationMinutes() > 0) {
+            return snapshot.durationMinutes();
+        }
+        return 45;
+    }
+
+    static TimeAllocationDTO buildTimeAllocation(int targetDurationMinutes, int narrationSeconds,
+                                                 List<LectureSegmentDTO> segments) {
+        int totalMinutes = Math.max(5, targetDurationMinutes > 0 ? targetDurationMinutes : 45);
+        int safeNarrationSec = Math.max(0, narrationSeconds);
+        int actualNarrationMin = Math.max(1, Math.ceilDiv(safeNarrationSec, 60));
+        boolean hasPractice = segments.stream().anyMatch(s ->
+                "EXERCISE".equals(s.blockType()) || "CODE".equals(s.blockType()));
+
+        // 按教学节奏为目标课时规划建议分配（四项之和严格等于 totalMinutes，不删除任何教学内容）
+        int maxSuggestedNarration = Math.max(1, totalMinutes - Math.max(3, (int) Math.round(totalMinutes * 0.25)));
+        int minSuggestedNarration = Math.max(1, (int) Math.round(totalMinutes * 0.35));
+        int suggestedNarrationMin = Math.min(Math.max(actualNarrationMin, minSuggestedNarration), maxSuggestedNarration);
+
+        int remaining = Math.max(0, totalMinutes - suggestedNarrationMin);
+        int practiceMin = remaining == 0 ? 0
+                : (hasPractice ? Math.max(1, (int) Math.round(remaining * 0.45))
+                        : Math.max(1, (int) Math.round(remaining * 0.30)));
+        int interactionMin = remaining <= practiceMin ? 0
+                : Math.max(1, (int) Math.round((remaining - practiceMin) * 0.55));
+        int selfStudyMin = Math.max(0, remaining - practiceMin - interactionMin);
+        // 兜底确保四项之和精确等于 totalMinutes
+        int sum = suggestedNarrationMin + interactionMin + practiceMin + selfStudyMin;
+        if (sum != totalMinutes) {
+            selfStudyMin = Math.max(0, selfStudyMin + (totalMinutes - sum));
+        }
+
+        boolean exceedsTotal = safeNarrationSec > totalMinutes * 60;
+        boolean exceedsSuggested = actualNarrationMin > suggestedNarrationMin;
+        int overtimeMinutes = exceedsTotal ? Math.max(1, actualNarrationMin - totalMinutes) : 0;
+        String adjustmentAdvice;
+        String summary;
+        if (exceedsTotal) {
+            adjustmentAdvice = String.format(
+                    "超时预警：当前脚本实际估算讲授约 %d 分钟（%d 秒），已超出目标课时 %d 分钟（超时 %d 分钟）。建议精简冗余口语、将拓展例题转为课后自主练习，或调整目标课时至 %d 分钟以上（系统未自动删除教学内容）。",
+                    actualNarrationMin, safeNarrationSec, totalMinutes, overtimeMinutes, actualNarrationMin + 10);
+            summary = String.format(
+                    "目标课时 %d 分钟 | 实际估算讲授 %d 分钟（%d 秒，超时 %d 分钟）| 建议分配：讲授 %d 分钟 + 互动 %d 分钟 + 练习/实验 %d 分钟 + 自主消化 %d 分钟",
+                    totalMinutes, actualNarrationMin, safeNarrationSec, overtimeMinutes,
+                    suggestedNarrationMin, interactionMin, practiceMin, selfStudyMin);
+        } else if (exceedsSuggested) {
+            int overSuggested = actualNarrationMin - suggestedNarrationMin;
+            adjustmentAdvice = String.format(
+                    "节奏提示：当前脚本实际估算讲授约 %d 分钟（%d 秒），虽未超过总课时 %d 分钟，但较建议讲授时长（%d 分钟）多出 %d 分钟，可能压缩互动与练习时间；建议适度精简部分讲解或调整倍速（系统未自动删除教学内容）。",
+                    actualNarrationMin, safeNarrationSec, totalMinutes, suggestedNarrationMin, overSuggested);
+            summary = String.format(
+                    "目标课时 %d 分钟 | 实际估算讲授 %d 分钟（%d 秒，略高于建议讲授 %d 分钟）| 建议分配：讲授 %d 分钟 + 互动 %d 分钟 + 练习/实验 %d 分钟 + 自主消化 %d 分钟",
+                    totalMinutes, actualNarrationMin, safeNarrationSec, suggestedNarrationMin,
+                    suggestedNarrationMin, interactionMin, practiceMin, selfStudyMin);
+        } else {
+            adjustmentAdvice = "讲授节奏合理，建议结合课堂互动与随堂练习稳步推进。";
+            summary = String.format(
+                    "目标课时 %d 分钟 | 实际估算讲授 %d 分钟（%d 秒）| 建议分配：讲授 %d 分钟 + 互动 %d 分钟 + 练习/实验 %d 分钟 + 自主消化 %d 分钟",
+                    totalMinutes, actualNarrationMin, safeNarrationSec,
+                    suggestedNarrationMin, interactionMin, practiceMin, selfStudyMin);
+        }
+        return new TimeAllocationDTO(totalMinutes, suggestedNarrationMin, interactionMin, practiceMin, selfStudyMin,
+                summary, safeNarrationSec, actualNarrationMin, exceedsTotal, overtimeMinutes, adjustmentAdvice);
     }
 
     private record Draft(String blockId, String knowledgePoint, SegmentRole role, String title,
@@ -118,8 +194,12 @@ public class LectureScriptGenerator {
             String sentence = part.strip();
             if (sentence.isEmpty()) continue;
             int i = sentences.size();
+            String speech = SpeechTextNormalizer.toSpokenChinese(sentence);
+            if (speech.isBlank()) {
+                speech = sentence;
+            }
             sentences.add(new LectureSentenceDTO(segmentId + "-" + i, i, sentence,
-                    Math.max(1500, sentence.length() * 230)));
+                    Math.max(1500, sentence.length() * 230), speech));
         }
         return sentences;
     }
@@ -143,10 +223,32 @@ public class LectureScriptGenerator {
         var sentences = splitSentences(key, speech);
         long count = source(block).lines().count();
         var focus = list(lines).stream().filter(n -> n != null && n > 0 && n <= count).distinct().toList();
+        String normalizedSpeech = SpeechTextNormalizer.toSpokenChinese(speech);
+        if (normalizedSpeech.isBlank()) {
+            normalizedSpeech = speech.strip();
+        }
+        int activitySeconds = estimateActivitySeconds(block, role, question);
         return new LectureSegmentDTO(key, index, block.blockId(), block.blockType().name(),
                 text(point, block.title()), role, text(title, block.title()), speech.strip(), sentences,
                 list(ids).stream().filter(LectureScriptGenerator::present).distinct().toList(), question, focus,
-                sentences.stream().mapToInt(LectureSentenceDTO::estimatedDurationMs).sum());
+                sentences.stream().mapToInt(LectureSentenceDTO::estimatedDurationMs).sum(),
+                normalizedSpeech, activitySeconds);
+    }
+
+    private static int estimateActivitySeconds(LessonBlockDTO block, SegmentRole role, String question) {
+        if (block.blockType() == BlockType.CODE) {
+            return 300;
+        }
+        if (block.blockType() == BlockType.EXERCISE || role == SegmentRole.INTERACTIVE_QUESTION) {
+            return 180;
+        }
+        if (present(question)) {
+            return 90;
+        }
+        if (role == SegmentRole.SUMMARY) {
+            return 120;
+        }
+        return 0;
     }
 
     private static void fallback(LessonSnapshotDTO snapshot, LessonBlockDTO b, List<LectureSegmentDTO> out) {

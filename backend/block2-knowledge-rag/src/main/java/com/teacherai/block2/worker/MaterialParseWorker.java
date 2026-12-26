@@ -32,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** 区块 2 后台异步解析工作器：驱动「解析(20%) -> 切片(25%) -> 批量向量化(60%) -> 就绪(100%)」全流水线并兜底异常。 */
 @Component
@@ -52,6 +53,7 @@ public class MaterialParseWorker {
     private final VectorIndexService vectorIndexService;
     private final TaskEventPublisher taskEventPublisher;
     private final KnowledgeProperties properties;
+    private final ConcurrentHashMap<String, String> activeTasksByMaterialId = new ConcurrentHashMap<>();
 
     public MaterialParseWorker(@Qualifier(KnowledgeRagConfiguration.PARSE_EXECUTOR_BEAN) ThreadPoolTaskExecutor executor,
                                KbMaterialRepository materialRepository,
@@ -73,13 +75,58 @@ public class MaterialParseWorker {
         this.properties = properties;
     }
 
+    /** 登记在途解析任务 ID（事务提交前由 MaterialService 原子占位，供并发重复上传直接复用真实原任务）。 */
+    public void registerActiveTask(String materialId, String taskId) {
+        if (materialId != null && taskId != null) {
+            activeTasksByMaterialId.put(materialId, taskId);
+        }
+    }
+
+    /** 查询指定资料当前正在执行的真实解析任务 ID。 */
+    public Optional<String> findActiveTaskId(String materialId) {
+        return materialId == null ? Optional.empty() : Optional.ofNullable(activeTasksByMaterialId.get(materialId));
+    }
+
+    /** 原子尝试登记在途任务（幂等恢复用）：若尚未有活跃任务则登记并返回 true。 */
+    public boolean tryRegisterActiveTask(String materialId, String taskId) {
+        if (materialId == null || taskId == null) {
+            return false;
+        }
+        return activeTasksByMaterialId.putIfAbsent(materialId, taskId) == null;
+    }
+
+    /** 幂等投递：仅当该资料尚未处于本进程活跃解析中时才提交，避免重复恢复或重复启动产生重复解析。 */
+    public boolean submitIfNotActive(String materialId, String taskId) {
+        if (!tryRegisterActiveTask(materialId, taskId)) {
+            return false;
+        }
+        try {
+            executor.execute(() -> process(materialId, taskId));
+            return true;
+        } catch (RuntimeException ex) {
+            log.error("恢复解析任务投递失败 materialId={}: {}", materialId, ex.getMessage());
+            failGracefully(materialId, taskId, 0, "解析任务投递失败: " + ex.getMessage());
+            clearActiveTask(materialId, taskId);
+            return false;
+        }
+    }
+
+    /** 清理异常路径或任务结束后的在途映射。 */
+    public void clearActiveTask(String materialId, String taskId) {
+        if (materialId != null && taskId != null) {
+            activeTasksByMaterialId.remove(materialId, taskId);
+        }
+    }
+
     /** 投递解析任务至有界线程池（需在 kb_material 事务提交后调用）。 */
     public void submit(String materialId, String taskId) {
+        registerActiveTask(materialId, taskId);
         try {
             executor.execute(() -> process(materialId, taskId));
         } catch (RuntimeException ex) {
             log.error("解析任务投递失败 materialId={}: {}", materialId, ex.getMessage());
             failGracefully(materialId, taskId, 0, "解析任务投递失败: " + ex.getMessage());
+            clearActiveTask(materialId, taskId);
         }
     }
 
@@ -90,7 +137,7 @@ public class MaterialParseWorker {
         try {
             Optional<KbMaterialEntity> found = materialRepository.findById(materialId);
             if (found.isEmpty()) {
-                publish(taskId, 0, TaskStatus.FAILED, "资料已被删除，解析任务取消", null);
+                publish(taskId, 0, TaskStatus.FAILED, "资料已被删除，解析任务取消", Map.of("materialId", materialId));
                 return;
             }
             KbMaterialEntity material = found.get();
@@ -138,7 +185,8 @@ public class MaterialParseWorker {
                 degradedReason = describe(embedEx);
                 log.warn("向量服务不可用，按配置降级为关键词索引 materialId={}: {}", materialId, degradedReason);
                 publish(taskId, PROGRESS_EMBED_DONE, TaskStatus.RUNNING,
-                        "向量服务不可用，已显式降级为关键词索引模式", Map.of("degradedMode", "KEYWORD_ONLY"));
+                        "向量服务不可用，已显式降级为关键词索引模式",
+                        Map.of("materialId", materialId, "degradedMode", "KEYWORD_ONLY"));
                 chunkCount = vectorIndexService.buildKeywordOnlyIndex(drafts, material);
             }
             progress = PROGRESS_EMBED_DONE;
@@ -147,7 +195,7 @@ public class MaterialParseWorker {
             if (materialRepository.findById(materialId).isEmpty()) {
                 chunkRepository.deleteAllByMaterialId(materialId);
                 vectorIndexService.removeMaterial(materialId);
-                publish(taskId, progress, TaskStatus.FAILED, "资料在解析过程中被删除，已回滚切片", null);
+                publish(taskId, progress, TaskStatus.FAILED, "资料在解析过程中被删除，已回滚切片", Map.of("materialId", materialId));
                 return;
             }
 
@@ -177,6 +225,8 @@ public class MaterialParseWorker {
                     materialId, chunkCount, degradedKeywordOnly, System.currentTimeMillis() - startedAt);
         } catch (Exception ex) {
             failGracefully(materialId, taskId, progress, describe(ex));
+        } finally {
+            clearActiveTask(materialId, taskId);
         }
     }
 
@@ -189,7 +239,8 @@ public class MaterialParseWorker {
         }
         chunkRepository.deleteAllByMaterialId(materialId);
         vectorIndexService.removeMaterial(materialId);
-        publish(taskId, progress, TaskStatus.FAILED, "解析失败: " + reason, null);
+        publish(taskId, progress, TaskStatus.FAILED, "解析失败: " + reason,
+                materialId == null ? null : Map.of("materialId", materialId));
     }
 
     private void updateStatus(String materialId, MaterialStatus status, String errorMsg, int chunkCount) {

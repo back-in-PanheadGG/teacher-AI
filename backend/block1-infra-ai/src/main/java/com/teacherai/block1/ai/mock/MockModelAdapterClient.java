@@ -337,8 +337,9 @@ public class MockModelAdapterClient implements ModelAdapterClient {
     }
 
     private LessonCandidateDTO buildMockLessonCandidate(StructuredPrompt req) {
-        if (req == null || !"LESSON_GENERATE".equals(req.scene())) {
-            return buildMockLessonCandidate("数据结构：单链表原理与操作", "大二计算机专业本科生", 45, true, List.of());
+        if (req == null || (!"LESSON_GENERATE".equals(req.scene()) && !"LESSON_REPAIR".equals(req.scene()))) {
+            return buildMockLessonCandidate("数据结构：单链表原理与操作", "大二计算机专业本科生", 45, true, List.of(),
+                    null, null, null, null);
         }
         JsonNode context = objectMapper.readTree(req.userPrompt());
         IntentSnapshotDTO intent = objectMapper.treeToValue(context.get("intent"), IntentSnapshotDTO.class);
@@ -349,12 +350,16 @@ public class MockModelAdapterClient implements ModelAdapterClient {
                 evidence.add(objectMapper.treeToValue(chunk, EvidenceChunkDTO.class));
             }
         }
-        return buildMockLessonCandidate(intent.topic(), intent.targetAudience(), intent.durationMinutes(),
-                intent.needCodeDemo(), evidence);
+        int duration = intent.durationMinutes() == null || intent.durationMinutes() <= 0 ? 45 : intent.durationMinutes();
+        return buildMockLessonCandidate(intent.topic(), intent.targetAudience(), duration,
+                intent.needCodeDemo(), evidence, intent.priorKnowledge(), intent.painPoint(),
+                intent.expectedOutcome(), intent.needExercise());
     }
 
     private LessonCandidateDTO buildMockLessonCandidate(String topic, String audience, int duration,
-                                                        boolean needCodeDemo, List<EvidenceChunkDTO> evidence) {
+                                                        boolean needCodeDemo, List<EvidenceChunkDTO> evidence,
+                                                        String priorKnowledge, String painPoint,
+                                                        String expectedOutcome, Boolean needExercise) {
         boolean binary = topic != null && topic.contains("二分查找");
         if (binary || (isNonProgramming(topic) && !needCodeDemo)) {
             return exampleLesson(topic, audience, duration, binary, needCodeDemo, evidence);
@@ -414,11 +419,30 @@ public class MockModelAdapterClient implements ModelAdapterClient {
                             List.of(new ExerciseOptionDTO("A", "60"), new ExerciseOptionDTO("B", "30")),
                             "B", "每次迭代都会覆盖 total，最后只剩下结点 30 的值。", "对照代码第 10 行。"),
                     List.of()));
+        } else if (Boolean.TRUE.equals(needExercise)) {
+            blocks.add(new LessonBlockDTO("blk_exercise_01", BlockType.EXERCISE, "随堂理解自测",
+                    "结合本节核心概念完成随堂检测" + (painPoint != null && !painPoint.isBlank() ? "（重点辨析：" + painPoint + "）" : "。"),
+                    null, List.of(), "03 / 随堂练习", null,
+                    new ExercisePayloadDTO("关于「" + topic + "」，下列理解最准确的是？",
+                            List.of(new ExerciseOptionDTO("A", "抓住核心概念与适用条件，结合例题分步验证"),
+                                    new ExerciseOptionDTO("B", "直接套用结论而忽略前提与边界条件")),
+                            "A", "理解概念前提与核心步骤才能避免常见易错点。", "回看核心讲授与易错点辨析。"),
+                    List.of()));
+        }
+        String extraNote = "";
+        if (priorKnowledge != null && !priorKnowledge.isBlank()) {
+            extraNote += "\n\n- 学情衔接：" + priorKnowledge;
+        }
+        if (painPoint != null && !painPoint.isBlank()) {
+            extraNote += "\n- 易错点提醒：" + painPoint;
+        }
+        if (expectedOutcome != null && !expectedOutcome.isBlank()) {
+            extraNote += "\n- 预期达成：" + expectedOutcome;
         }
         blocks.add(new LessonBlockDTO("blk_summary_01", BlockType.SUMMARY, "课堂小结与思考题",
-                linkedListTopic
+                (linkedListTopic
                         ? "若颠倒插入时两行指针赋值语句的顺序，会发生什么？"
-                        : "用自己的话复述「" + topic + "」的核心概念，并给出一个应用场景。",
+                        : "用自己的话复述「" + topic + "」的核心概念，并给出一个应用场景。") + extraNote,
                 null, List.of()));
         return new LessonCandidateDTO(topic + "（" + duration + " 分钟教案）", objectives, audience, duration, blocks);
     }

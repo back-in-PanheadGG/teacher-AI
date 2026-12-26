@@ -1,38 +1,32 @@
 import axios from 'axios'
-import http from '../../api/http'
-import { classifyHttpError } from '../../api/errorClassifier'
-import { routeParams } from '../kernel/studentRouter'
+import http from '../../api/http.js'
+import { classifyHttpError } from '../../api/errorClassifier.js'
+import {
+  buildStudentAuthHeaders,
+  clearAuthSession,
+  getFanyaSignedContext,
+  getStoredStudentId,
+  hasTrustedCredentials,
+  isDemoAuthAllowed,
+} from '../../api/authContext.js'
 
-const demo = 'student-demo-01'
 export function getStudentId() {
-  try {
-    return localStorage.getItem('studentId') || demo
-  } catch {
-    return demo
-  }
+  return getStoredStudentId()
 }
 
 export function setStudentId(id) {
-  localStorage.setItem('studentId', String(id ?? '').trim() || demo)
+  if (!isDemoAuthAllowed()) return
+  const clean = String(id ?? '').trim()
+  if (!clean) return
+  localStorage.setItem('studentId', clean)
 }
 
 export function getFanyaContext() {
-  const { hash = '', search = '' } = globalThis.location || {}
-  const params = routeParams(hash, search)
-  return {
-    fanyaUserId: params.get('fanyaUserId'),
-    fanyaCourseId: params.get('fanyaCourseId'),
-    embed: hash.startsWith('#/embed/fanya/') ? 'fanya' : params.get('embed'),
-  }
+  return getFanyaSignedContext()
 }
 
 function studentHeaders() {
-  const { fanyaUserId, fanyaCourseId, embed } = getFanyaContext()
-  const headers = { 'X-Role': 'STUDENT', 'X-Student-Id': getStudentId() }
-  if (fanyaUserId) headers['X-Fanya-User-Id'] = fanyaUserId
-  if (fanyaCourseId) headers['X-Fanya-Course-Id'] = fanyaCourseId
-  if (embed) headers['X-Fanya-Embed'] = embed
-  return headers
+  return buildStudentAuthHeaders()
 }
 
 export const studentHttp = axios.create({ baseURL: '/api', timeout: 60000 })
@@ -53,6 +47,9 @@ studentHttp.interceptors.response.use(response => {
   return unwrap(response.data)
 }, async error => {
   const response = error.response
+  if (response?.status === 401 && hasTrustedCredentials()) {
+    clearAuthSession()
+  }
   if (response?.data instanceof Blob) {
     try {
       response.data = JSON.parse(await response.data.text())
@@ -155,7 +152,7 @@ export const studentQaApi = {
     let reader
     try {
       const response = await fetch('/api/student/qa/ask/stream', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...studentHeaders() },
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', ...studentHeaders() },
         body: JSON.stringify(payload), signal,
       })
       if (!response.ok || response.headers.get('content-type')?.includes('json')) {

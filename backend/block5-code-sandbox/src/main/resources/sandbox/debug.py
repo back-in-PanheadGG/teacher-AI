@@ -14,6 +14,11 @@ class SandboxBlockedError(PermissionError):
         self.line = line
 
 
+class SandboxLimitError(BaseException):
+    """Not a subclass of Exception so user `except Exception:` cannot swallow step/output guards."""
+    pass
+
+
 def limit_memory():
     limit = 128 * 1024 * 1024
     if os.name == "nt":
@@ -152,7 +157,7 @@ def capture(*args, sep=" ", end="\n"):
     text = (sep.join(map(str, args)) + end).encode("utf-8")
     output.append(text[:budget].decode("utf-8", "ignore"))
     if len(text) > budget:
-        raise TimeoutError("输出超过 16 KB")
+        raise SandboxLimitError("输出超过 16 KB")
     budget -= len(text)
 
 
@@ -173,7 +178,7 @@ def trace(frame, event, arg):
     if event == "line":
         remaining -= 1
         if remaining < 0:
-            raise TimeoutError("超过 5000 步，请检查循环退出条件")
+            raise SandboxLimitError("超过 5000 步，请检查循环退出条件")
         line = frame.f_lineno
         if mode == "STEP" or line in points:
             values = {k: printer.repr(v)[:200] for k, v in sorted(frame.f_locals.items())
@@ -217,7 +222,7 @@ except SyntaxError as error:
     lineno = getattr(error, "lineno", None)
     prefix = f"第 {lineno} 行" if lineno else "代码"
     emit("ERROR", f"{prefix}存在 Python 语法错误: {error.msg}", line=lineno, rule="SYNTAX_ERROR")
-except TimeoutError as error:
+except (SandboxLimitError, TimeoutError) as error:
     emit("TIMEOUT", str(error))
 except Exception as error:
     emit("ERROR", type(error).__name__ + ": " + str(error)[:240])

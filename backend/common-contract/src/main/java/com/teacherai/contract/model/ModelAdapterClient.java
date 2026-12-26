@@ -40,4 +40,21 @@ public interface ModelAdapterClient {
         }
         return full;
     }
+
+    /**
+     * 支持取消信号传播的流式对话接口（保持向后兼容）。
+     * 当 {@code cancelled.getAsBoolean()} 为 {@code true} 时，实现应及时终止上游请求、关闭流并抛出 {@link java.util.concurrent.CancellationException}。
+     */
+    default String streamChat(ChatRequest request,
+                              java.util.function.Consumer<String> onDelta,
+                              java.util.function.BooleanSupplier cancelled) {
+        if (cancelled != null && cancelled.getAsBoolean()) {
+            throw new java.util.concurrent.CancellationException("streamChat cancelled before invocation");
+        }
+        String result = streamChat(request, onDelta);
+        if (cancelled != null && cancelled.getAsBoolean()) {
+            throw new java.util.concurrent.CancellationException("streamChat cancelled after invocation");
+        }
+        return result;
+    }
 }

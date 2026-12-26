@@ -269,6 +269,9 @@ final class OfficeRenderer {
 
     private static void renderDocxTable(XWPFDocument doc, TableBlock table) {
         int cols = table.headers().size();
+        for (List<List<InlineSpan>> rowCells : table.rows()) {
+            cols = Math.max(cols, rowCells.size());
+        }
         if (cols == 0) {
             return;
         }
@@ -281,17 +284,21 @@ final class OfficeRenderer {
         xtable.setWidth("100%");
 
         XWPFTableRow headerRow = xtable.getRow(0);
+        headerRow.setRepeatHeader(true);
+        headerRow.setCantSplitRow(true);
         for (int c = 0; c < cols; c++) {
             XWPFTableCell cell = headerRow.getCell(c);
             cell.setColor(HEX_TABLE_HEADER_BG);
             XWPFParagraph p = cell.getParagraphs().getFirst();
             p.setSpacingBefore(40);
             p.setSpacingAfter(40);
-            addDocxInlineSpans(p, table.headers().get(c), 10.5, HEX_TEAL, true);
+            List<InlineSpan> headerSpans = c < table.headers().size() ? table.headers().get(c) : List.of();
+            addDocxInlineSpans(p, headerSpans, 10.5, HEX_TEAL, true);
         }
 
         for (int r = 0; r < table.rows().size(); r++) {
             XWPFTableRow row = xtable.getRow(r + 1);
+            row.setCantSplitRow(true);
             List<List<InlineSpan>> rowCells = table.rows().get(r);
             for (int c = 0; c < cols; c++) {
                 XWPFTableCell cell = row.getCell(c);
@@ -576,39 +583,123 @@ final class OfficeRenderer {
         XSLFSlide slide = ppt.createSlide();
         addAccentBar(slide);
 
+        String titleText = normalizeLineBreaks(orDefault(lesson.title(), "未命名课时"));
+        String subtitle = normalizeSingleLine("第 " + lesson.versionNo() + " 版 · AI 互动备课讲义"
+                + (lesson.targetAudience() != null && !lesson.targetAudience().isBlank()
+                        ? " · " + lesson.targetAudience().trim() : "")
+                + (lesson.durationMinutes() != null && lesson.durationMinutes() > 0
+                        ? " · " + lesson.durationMinutes() + " 分钟" : ""));
+
+        int titleDisplayWidth = displayWidth(titleText);
+        // 字号有明确下限（18pt），结合总宽度与显式换行后的视觉行数决定字号，超出封面可用行数时按视觉行自动续页
+        double titleFontSize;
+        int charsPerTitleLine;
+        if (titleDisplayWidth <= 54 && countCellVisualLines(titleText, 42) <= 2) {
+            titleFontSize = 28.0;
+            charsPerTitleLine = 42;
+        } else if (titleDisplayWidth <= 160 && countCellVisualLines(titleText, 54) <= 3) {
+            titleFontSize = 22.0;
+            charsPerTitleLine = 54;
+        } else {
+            titleFontSize = 18.0;
+            charsPerTitleLine = 66;
+        }
+
+        int maxCoverTitleLines = 4;
+        List<String> titleChunks = countCellVisualLines(titleText, charsPerTitleLine) <= maxCoverTitleLines
+                ? List.of(titleText)
+                : splitByVisualLines(titleText, charsPerTitleLine, maxCoverTitleLines);
+        String coverTitleText = titleChunks.getFirst();
+        int coverTitleLines = Math.min(maxCoverTitleLines, Math.max(1, countCellVisualLines(coverTitleText, charsPerTitleLine)));
+        int subtitleLines = Math.max(1, countCellVisualLines(subtitle, 84));
+        int titleLineHeight = (int) Math.ceil(titleFontSize * 1.48);
+        int subtitleHeight = 14 + subtitleLines * 20;
+        int titleBoxHeight = Math.min(448, Math.max(92, coverTitleLines * titleLineHeight + subtitleHeight + 16));
+
         XSLFTextBox titleBox = slide.createTextBox();
-        titleBox.setAnchor(new Rectangle(54, 48, 852, 92));
+        titleBox.setAnchor(new Rectangle(54, 44, 852, titleBoxHeight));
         titleBox.clearText();
         XSLFTextParagraph tp = titleBox.addNewTextParagraph();
-        addPptxPlainRun(tp, orDefault(lesson.title(), "未命名课时"),
-                FONT_BODY, 28.0, COLOR_TEAL, true, false);
+        addPptxPlainRun(tp, coverTitleText, FONT_BODY, titleFontSize, COLOR_TEAL, true, false);
 
         XSLFTextParagraph vp = titleBox.addNewTextParagraph();
         vp.setSpaceBefore(6.0);
-        addPptxPlainRun(vp, "第 " + lesson.versionNo() + " 版 · AI 互动备课讲义",
-                FONT_BODY, 13.0, COLOR_MUTED, false, false);
+        addPptxPlainRun(vp, subtitle, FONT_BODY, 13.0, COLOR_MUTED, false, false);
 
-        List<String> objectives = lesson.learningObjectives() == null ? List.of() : lesson.learningObjectives();
+        // 若标题超长导致封面放不下完整标题，紧随封面生成续页保留剩余全部标题文字（不截断、不重叠）
+        if (titleChunks.size() > 1) {
+            List<MdBlock> titleContinuation = new ArrayList<>();
+            for (int c = 1; c < titleChunks.size(); c++) {
+                titleContinuation.add(new ParagraphBlock(List.of(new InlineSpan(titleChunks.get(c), InlineStyle.BOLD))));
+            }
+            renderPptxRichSlides(ppt, "课程标题（续）", titleContinuation);
+        }
+
+        List<String> objectives = lesson.learningObjectives() == null ? List.of() : lesson.learningObjectives().stream()
+                .filter(o -> o != null && !o.isBlank())
+                .map(String::trim)
+                .toList();
         if (!objectives.isEmpty()) {
-            XSLFTextBox body = slide.createTextBox();
-            body.setAnchor(new Rectangle(54, 158, 852, 330));
-            body.clearText();
-            XSLFTextParagraph h = body.addNewTextParagraph();
-            h.setSpaceAfter(8.0);
-            addPptxPlainRun(h, "学习目标", FONT_BODY, 17.0, COLOR_SUBHEADING, true, false);
+            int bodyTop = 44 + titleBoxHeight + 16;
+            int bodyHeight = 492 - bodyTop;
+            int maxObjectiveLines = bodyHeight >= 96 ? Math.max(0, (bodyHeight - 40) / 26) : 0;
+            int objCharsPerLine = 60;
 
-            for (String obj : objectives) {
-                if (obj == null || obj.isBlank()) {
+            List<String> coverObjectives = new ArrayList<>();
+            List<MdBlock> overflowObjectives = new ArrayList<>();
+            int usedLines = 0;
+
+            for (int idx = 0; idx < objectives.size(); idx++) {
+                String obj = objectives.get(idx);
+                String plainObj = MarkdownBlockParser.toPlainText(MarkdownBlockParser.parseInline(obj));
+                int lines = countCellVisualLines(plainObj, objCharsPerLine);
+
+                // 严格检查每一条目标（包括第一条！）是否超出封面剩余可用空间，禁止硬塞导致溢出
+                if (maxObjectiveLines <= 0) {
+                    overflowObjectives.add(new BulletItemBlock(0, MarkdownBlockParser.parseInline(obj)));
                     continue;
                 }
-                XSLFTextParagraph p = body.addNewTextParagraph();
-                p.setSpaceAfter(6.0);
-                p.setLeftMargin(16.0);
-                p.setIndent(-12.0);
-                addPptxPlainRun(p, "• ", FONT_BODY, 15.0, COLOR_TEAL, true, false);
-                addPptxInlineSpans(p, MarkdownBlockParser.parseInline(obj.trim()), 15.0, COLOR_INK, false);
+                if (overflowObjectives.isEmpty() && usedLines + lines <= maxObjectiveLines) {
+                    coverObjectives.add(obj);
+                    usedLines += lines;
+                    continue;
+                }
+                if (overflowObjectives.isEmpty() && coverObjectives.isEmpty() && maxObjectiveLines >= 2) {
+                    // 第一条目标本身即超过封面可用空间：按可用行数拆分第一段上封面，剩余部分与后续目标全部续页
+                    int coverChunkWidth = Math.max(objCharsPerLine, (maxObjectiveLines - 1) * objCharsPerLine);
+                    List<String> splitFirst = splitPlainIntoBlocks(plainObj, coverChunkWidth);
+                    coverObjectives.add(splitFirst.getFirst());
+                    for (int s = 1; s < splitFirst.size(); s++) {
+                        overflowObjectives.add(new BulletItemBlock(0, List.of(new InlineSpan(splitFirst.get(s), InlineStyle.PLAIN))));
+                    }
+                    usedLines = maxObjectiveLines;
+                    continue;
+                }
+                overflowObjectives.add(new BulletItemBlock(0, MarkdownBlockParser.parseInline(obj)));
             }
-            ensureParagraph(body);
+
+            if (!coverObjectives.isEmpty()) {
+                XSLFTextBox body = slide.createTextBox();
+                body.setAnchor(new Rectangle(54, bodyTop, 852, bodyHeight));
+                body.clearText();
+                XSLFTextParagraph h = body.addNewTextParagraph();
+                h.setSpaceAfter(8.0);
+                addPptxPlainRun(h, "学习目标", FONT_BODY, 17.0, COLOR_SUBHEADING, true, false);
+
+                for (String obj : coverObjectives) {
+                    XSLFTextParagraph p = body.addNewTextParagraph();
+                    p.setSpaceAfter(6.0);
+                    p.setLeftMargin(16.0);
+                    p.setIndent(-12.0);
+                    addPptxPlainRun(p, "• ", FONT_BODY, 15.0, COLOR_TEAL, true, false);
+                    addPptxInlineSpans(p, MarkdownBlockParser.parseInline(obj), 15.0, COLOR_INK, false);
+                }
+                ensureParagraph(body);
+            }
+            if (!overflowObjectives.isEmpty()) {
+                String contTitle = coverObjectives.isEmpty() ? "学习目标" : "学习目标（续）";
+                renderPptxRichSlides(ppt, contTitle, overflowObjectives);
+            }
         }
     }
 
@@ -642,14 +733,16 @@ final class OfficeRenderer {
                 continue;
             }
 
-            int blockWeight = estimatePptxWeight(block);
-            if (!pendingTextBlocks.isEmpty() && currentWeight + blockWeight > PPT_MAX_WEIGHT_UNITS) {
-                flushPptxTextSlide(ppt, slideHeading(sectionTitle, pageNo++), pendingTextBlocks);
-                pendingTextBlocks.clear();
-                currentWeight = 0;
+            for (MdBlock piece : splitOversizedPptxBlock(block)) {
+                int blockWeight = estimatePptxWeight(piece);
+                if (!pendingTextBlocks.isEmpty() && currentWeight + blockWeight > PPT_MAX_WEIGHT_UNITS) {
+                    flushPptxTextSlide(ppt, slideHeading(sectionTitle, pageNo++), pendingTextBlocks);
+                    pendingTextBlocks.clear();
+                    currentWeight = 0;
+                }
+                pendingTextBlocks.add(piece);
+                currentWeight += blockWeight;
             }
-            pendingTextBlocks.add(block);
-            currentWeight += blockWeight;
         }
         if (!pendingTextBlocks.isEmpty()) {
             flushPptxTextSlide(ppt, slideHeading(sectionTitle, pageNo), pendingTextBlocks);
@@ -739,37 +832,120 @@ final class OfficeRenderer {
         return cell.addNewTextParagraph();
     }
 
+    private static List<MdBlock> splitOversizedPptxBlock(MdBlock block) {
+        if (estimatePptxWeight(block) <= PPT_MAX_WEIGHT_UNITS) {
+            return List.of(block);
+        }
+        int maxWidthPerSlide = Math.max(200, (PPT_MAX_WEIGHT_UNITS - 2) * PPT_CHARS_PER_LINE);
+        if (block instanceof ParagraphBlock para) {
+            return splitPlainIntoBlocks(MarkdownBlockParser.toPlainText(para.spans()), maxWidthPerSlide)
+                    .stream().map(chunk -> (MdBlock) new ParagraphBlock(List.of(new InlineSpan(chunk, InlineStyle.PLAIN)))).toList();
+        }
+        if (block instanceof BulletItemBlock ul) {
+            return splitPlainIntoBlocks(MarkdownBlockParser.toPlainText(ul.spans()), maxWidthPerSlide)
+                    .stream().map(chunk -> (MdBlock) new BulletItemBlock(ul.indentLevel(), List.of(new InlineSpan(chunk, InlineStyle.PLAIN)))).toList();
+        }
+        if (block instanceof OrderedItemBlock ol) {
+            List<String> chunks = splitPlainIntoBlocks(MarkdownBlockParser.toPlainText(ol.spans()), maxWidthPerSlide);
+            List<MdBlock> out = new ArrayList<>(chunks.size());
+            for (int i = 0; i < chunks.size(); i++) {
+                String marker = i == 0 ? ol.marker() : "·";
+                out.add(new OrderedItemBlock(marker, ol.indentLevel(), List.of(new InlineSpan(chunks.get(i), InlineStyle.PLAIN))));
+            }
+            return out;
+        }
+        if (block instanceof QuoteBlock quote) {
+            return splitPlainIntoBlocks(MarkdownBlockParser.toPlainText(quote.spans()), maxWidthPerSlide)
+                    .stream().map(chunk -> (MdBlock) new QuoteBlock(List.of(new InlineSpan(chunk, InlineStyle.PLAIN)))).toList();
+        }
+        return List.of(block);
+    }
+
+    private static List<String> splitPlainIntoBlocks(String text, int maxDisplayWidth) {
+        List<String> chunks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        int width = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            int cw = c == '\n' ? PPT_CHARS_PER_LINE : (c > 0x7F ? 2 : 1);
+            if (width + cw > maxDisplayWidth && !current.isEmpty()) {
+                chunks.add(current.toString().trim());
+                current.setLength(0);
+                width = 0;
+            }
+            current.append(c);
+            width += cw;
+        }
+        if (!current.isEmpty()) {
+            chunks.add(current.toString().trim());
+        }
+        return chunks.isEmpty() ? List.of("") : chunks;
+    }
+
     private static void renderPptxTableSlide(XMLSlideShow ppt, String title, TableBlock table) {
         int cols = table.headers().size();
+        for (List<List<InlineSpan>> rowCells : table.rows()) {
+            cols = Math.max(cols, rowCells.size());
+        }
         if (cols == 0) {
             return;
         }
-        int maxRowsPerSlide = 8;
-        List<List<List<InlineSpan>>> allRows = table.rows();
+        double colWidth = 864.0 / cols;
+        int charsPerCellLine = Math.max(10, (int) Math.floor(colWidth / 8.0));
+        double maxTableHeight = 392.0;
+
+        // 限制超长表头高度上限（必要时把表头超长部分拆成续表头行，防止表头撑爆页面）
+        List<List<List<InlineSpan>>> headerSlices = splitOversizedTableRow(table.headers(), cols, charsPerCellLine, 4);
+        List<List<InlineSpan>> primaryHeader = headerSlices.get(0);
+        double headerHeight = estimatePptxRowHeight(primaryHeader, charsPerCellLine, 36.0);
+        double maxBodyRowHeight = Math.max(120.0, maxTableHeight - headerHeight);
+        int maxBodyLinesPerRow = Math.max(3, (int) Math.floor((maxBodyRowHeight - 16.0) / 17.5));
+
+        List<List<List<InlineSpan>>> allRows = new ArrayList<>();
+        // 若表头有溢出续行，放在首行前以保证完整信息不丢失
+        for (int h = 1; h < headerSlices.size(); h++) {
+            allRows.add(headerSlices.get(h));
+        }
+        for (List<List<InlineSpan>> rawRow : table.rows()) {
+            allRows.addAll(splitOversizedTableRow(rawRow, cols, charsPerCellLine, maxBodyLinesPerRow));
+        }
+
         int page = 0;
         int start = 0;
         do {
-            int end = Math.min(allRows.size(), start + maxRowsPerSlide);
-            List<List<List<InlineSpan>>> slice = allRows.subList(start, end);
+            List<List<List<InlineSpan>>> slice = new ArrayList<>();
+            List<Double> rowHeights = new ArrayList<>();
+            double usedHeight = headerHeight;
+            int end = start;
+            while (end < allRows.size()) {
+                double rh = estimatePptxRowHeight(allRows.get(end), charsPerCellLine, 34.0);
+                if (!slice.isEmpty() && (slice.size() >= 8 || usedHeight + rh > maxTableHeight)) {
+                    break;
+                }
+                slice.add(allRows.get(end));
+                rowHeights.add(Math.min(rh, maxBodyRowHeight));
+                usedHeight += Math.min(rh, maxBodyRowHeight);
+                end++;
+            }
 
             XSLFSlide slide = ppt.createSlide();
             addSlideHeader(slide, page == 0 ? title : title + "（续）");
 
             XSLFTable xtable = slide.createTable();
-            xtable.setAnchor(new Rectangle(48, 96, 864, Math.min(390, 42 * (1 + slice.size()))));
-            double colWidth = 864.0 / cols;
+            xtable.setAnchor(new Rectangle(48, 96, 864, (int) Math.min(maxTableHeight, Math.ceil(usedHeight))));
 
             XSLFTableRow hRow = xtable.addRow();
-            hRow.setHeight(36.0);
+            hRow.setHeight(headerHeight);
             for (int c = 0; c < cols; c++) {
                 XSLFTableCell cell = hRow.addCell();
                 cell.setFillColor(COLOR_TABLE_HEADER);
                 XSLFTextParagraph p = resetTableCellTextBody(cell);
-                addPptxInlineSpans(p, table.headers().get(c), 13.0, COLOR_TEAL, true);
+                List<InlineSpan> hSpans = c < primaryHeader.size() ? primaryHeader.get(c) : List.of();
+                addPptxInlineSpans(p, hSpans, 12.5, COLOR_TEAL, true);
             }
             for (int r = 0; r < slice.size(); r++) {
                 XSLFTableRow row = xtable.addRow();
-                row.setHeight(34.0);
+                row.setHeight(rowHeights.get(r));
                 List<List<InlineSpan>> rowData = slice.get(r);
                 for (int c = 0; c < cols; c++) {
                     XSLFTableCell cell = row.addCell();
@@ -778,7 +954,7 @@ final class OfficeRenderer {
                     }
                     XSLFTextParagraph p = resetTableCellTextBody(cell);
                     List<InlineSpan> spans = c < rowData.size() ? rowData.get(c) : List.of();
-                    addPptxInlineSpans(p, spans, 12.5, COLOR_INK, false);
+                    addPptxInlineSpans(p, spans, 12.0, COLOR_INK, false);
                 }
             }
             for (int c = 0; c < cols; c++) {
@@ -789,8 +965,175 @@ final class OfficeRenderer {
         } while (start < allRows.size());
     }
 
+    private static List<List<List<InlineSpan>>> splitOversizedTableRow(List<List<InlineSpan>> rawRow,
+                                                                       int cols,
+                                                                       int charsPerLine,
+                                                                       int maxLinesPerRow) {
+        int maxLines = 1;
+        for (int c = 0; c < cols; c++) {
+            List<InlineSpan> cell = c < rawRow.size() ? rawRow.get(c) : List.of();
+            maxLines = Math.max(maxLines, countCellVisualLines(MarkdownBlockParser.toPlainText(cell), charsPerLine));
+        }
+        if (maxLines <= maxLinesPerRow) {
+            List<List<InlineSpan>> padded = new ArrayList<>(cols);
+            for (int c = 0; c < cols; c++) {
+                padded.add(c < rawRow.size() ? rawRow.get(c) : List.of());
+            }
+            return List.of(padded);
+        }
+        int maxWidthPerSlice = Math.max(charsPerLine, charsPerLine * maxLinesPerRow);
+        List<List<String>> perColChunks = new ArrayList<>(cols);
+        int sliceCount = 1;
+        for (int c = 0; c < cols; c++) {
+            List<InlineSpan> cell = c < rawRow.size() ? rawRow.get(c) : List.of();
+            String plain = MarkdownBlockParser.toPlainText(cell);
+            List<String> chunks = countCellVisualLines(plain, charsPerLine) <= maxLinesPerRow
+                    ? List.of(plain)
+                    : splitByVisualLines(plain, charsPerLine, maxLinesPerRow);
+            perColChunks.add(chunks);
+            sliceCount = Math.max(sliceCount, chunks.size());
+        }
+        List<List<List<InlineSpan>>> rows = new ArrayList<>(sliceCount);
+        for (int s = 0; s < sliceCount; s++) {
+            List<List<InlineSpan>> row = new ArrayList<>(cols);
+            for (int c = 0; c < cols; c++) {
+                List<String> chunks = perColChunks.get(c);
+                String text = s < chunks.size() ? chunks.get(s) : (s > 0 && c == 0 ? "（续）" : "");
+                if (s == 0 && chunks.size() == 1 && c < rawRow.size()) {
+                    row.add(rawRow.get(c));
+                } else {
+                    row.add(text.isEmpty() ? List.of() : List.of(new InlineSpan(text, InlineStyle.PLAIN)));
+                }
+            }
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private static int countCellVisualLines(String plain, int charsPerLine) {
+        if (plain == null || plain.isEmpty()) {
+            return 1;
+        }
+        String normalized = normalizeLineBreaks(plain);
+        int lines = 0;
+        for (String seg : normalized.split("\n", -1)) {
+            lines += Math.max(1, (int) Math.ceil(displayWidth(seg) / (double) Math.max(1, charsPerLine)));
+        }
+        return Math.max(1, lines);
+    }
+
+    /** 按显式换行与每行视觉宽度切分为多个块，确保每块视觉行数不超过 maxLinesPerChunk，同时不在同一物理行内部插入多余换行符。 */
+    private static List<String> splitByVisualLines(String text, int charsPerLine, int maxLinesPerChunk) {
+        if (text == null || text.isEmpty()) {
+            return List.of("");
+        }
+        int safeWidth = Math.max(4, charsPerLine);
+        int safeLines = Math.max(1, maxLinesPerChunk);
+        String normalized = normalizeLineBreaks(text);
+
+        record VisualSegment(String text, boolean startsNewPhysicalLine) {}
+        List<VisualSegment> segments = new ArrayList<>();
+        String[] physicalLines = normalized.split("\n", -1);
+        for (int pIdx = 0; pIdx < physicalLines.length; pIdx++) {
+            String physical = physicalLines[pIdx];
+            if (physical.isEmpty()) {
+                segments.add(new VisualSegment("", pIdx > 0));
+                continue;
+            }
+            if (displayWidth(physical) <= safeWidth) {
+                segments.add(new VisualSegment(physical, pIdx > 0));
+                continue;
+            }
+            boolean firstOfPhysical = true;
+            StringBuilder lineBuf = new StringBuilder();
+            int width = 0;
+            for (int i = 0; i < physical.length(); ) {
+                int cp = physical.codePointAt(i);
+                int charLen = Character.charCount(cp);
+                int cw = cp > 0x7F ? 2 : 1;
+                if (width + cw > safeWidth && !lineBuf.isEmpty()) {
+                    segments.add(new VisualSegment(lineBuf.toString(), pIdx > 0 && firstOfPhysical));
+                    firstOfPhysical = false;
+                    lineBuf.setLength(0);
+                    width = 0;
+                }
+                lineBuf.appendCodePoint(cp);
+                width += cw;
+                i += charLen;
+            }
+            if (!lineBuf.isEmpty()) {
+                segments.add(new VisualSegment(lineBuf.toString(), pIdx > 0 && firstOfPhysical));
+            }
+        }
+        if (segments.isEmpty()) {
+            return List.of("");
+        }
+        List<String> chunks = new ArrayList<>();
+        for (int start = 0; start < segments.size(); start += safeLines) {
+            int end = Math.min(segments.size(), start + safeLines);
+            StringBuilder chunk = new StringBuilder();
+            for (int j = start; j < end; j++) {
+                VisualSegment seg = segments.get(j);
+                if (j > start && seg.startsNewPhysicalLine()) {
+                    chunk.append('\n');
+                }
+                chunk.append(seg.text());
+            }
+            chunks.add(chunk.toString());
+        }
+        return chunks;
+    }
+
+    private static String normalizeLineBreaks(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.replace("\r\n", "\n").replace('\r', '\n');
+    }
+
+    private static String normalizeSingleLine(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.replaceAll("[\\r\\n\\t]+", " ").replaceAll(" {2,}", " ").trim();
+    }
+
+    private static double estimatePptxRowHeight(List<List<InlineSpan>> rowCells, int charsPerLine, double minHeight) {
+        int maxLines = 1;
+        for (List<InlineSpan> cell : rowCells) {
+            maxLines = Math.max(maxLines, countCellVisualLines(MarkdownBlockParser.toPlainText(cell), charsPerLine));
+        }
+        return Math.max(minHeight, 16.0 + maxLines * 17.5);
+    }
+
     private static void renderPptxCodeSlides(XMLSlideShow ppt, String title, String caption, List<String> codeLines) {
-        List<String> lines = codeLines == null || codeLines.isEmpty() ? List.of("") : codeLines;
+        List<String> rawLines = codeLines == null || codeLines.isEmpty() ? List.of("") : codeLines;
+        List<String> wrappedLines = new ArrayList<>();
+        int maxCodeWidth = 76;
+        for (String line : rawLines) {
+            if (displayWidth(line) <= maxCodeWidth) {
+                wrappedLines.add(line);
+            } else {
+                StringBuilder buf = new StringBuilder();
+                int w = 0;
+                for (int i = 0; i < line.length(); i++) {
+                    char c = line.charAt(i);
+                    int cw = c > 0x7F ? 2 : 1;
+                    if (w + cw > maxCodeWidth && !buf.isEmpty()) {
+                        wrappedLines.add(buf.toString());
+                        buf.setLength(0);
+                        buf.append("    ");
+                        w = 4;
+                    }
+                    buf.append(c);
+                    w += cw;
+                }
+                if (!buf.isEmpty()) {
+                    wrappedLines.add(buf.toString());
+                }
+            }
+        }
+        List<String> lines = wrappedLines.isEmpty() ? List.of("") : wrappedLines;
         for (int start = 0, page = 0; start < lines.size(); start += PPT_CODE_LINES_PER_SLIDE, page++) {
             int end = Math.min(lines.size(), start + PPT_CODE_LINES_PER_SLIDE);
             XSLFSlide slide = ppt.createSlide();
@@ -826,7 +1169,7 @@ final class OfficeRenderer {
         header.setAnchor(new Rectangle(48, 22, 864, 58));
         header.clearText();
         XSLFTextParagraph p = header.addNewTextParagraph();
-        addPptxPlainRun(p, truncateCodePoints(heading, 34),
+        addPptxPlainRun(p, truncateCodePoints(normalizeSingleLine(heading), 34),
                 FONT_BODY, 22.0, COLOR_TEAL, true, false);
     }
 
@@ -841,7 +1184,7 @@ final class OfficeRenderer {
         footer.setAnchor(new Rectangle(48, 504, 864, 24));
         footer.clearText();
         XSLFTextParagraph p = footer.addNewTextParagraph();
-        addPptxPlainRun(p, truncateCodePoints(lessonTitle, 40) + "    |    " + index + " / " + total,
+        addPptxPlainRun(p, truncateCodePoints(normalizeSingleLine(lessonTitle), 40) + "    |    " + index + " / " + total,
                 FONT_BODY, 10.0, COLOR_MUTED, false, false);
     }
 

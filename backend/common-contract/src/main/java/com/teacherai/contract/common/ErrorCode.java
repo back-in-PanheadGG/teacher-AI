@@ -37,12 +37,15 @@ public enum ErrorCode {
 
     // 429xx 限流与容量上限
     SANDBOX_CAPACITY_FULL(42901, 429, "沙箱并发会话已满，请稍后再试"),
+    MODEL_RATE_LIMITED(42902, 429, "模型服务触发限流，请稍后重试"),
 
     // 50xxx 服务端/上游错误
     INTERNAL_ERROR(50000, 500, "系统内部异常"),
     PARSE_FAILED(50201, 502, "资料解析失败"),
     TRANSCRIBE_FAILED(50202, 502, "语音转写失败"),
     MODEL_CALL_FAILED(50203, 502, "大模型调用失败"),
+    UPSTREAM_NETWORK_ERROR(50302, 503, "上游服务网络不可达或连接中断"),
+    ASR_UNAVAILABLE(50303, 503, "语音转写服务未配置或暂不可用"),
     MODEL_OR_SANDBOX_TIMEOUT(50401, 504, "模型或沙箱执行超时"),
 
     // 学习与讲授

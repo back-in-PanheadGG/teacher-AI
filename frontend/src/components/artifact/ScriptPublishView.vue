@@ -9,9 +9,10 @@
         </el-tag>
       </div>
       <p>发布将锁定此不可变版本，后续修改课件生成新版本不会覆盖已发布课程与学生历史记录。</p>
+      <p v-if="script?.timeAllocation?.summary" class="time-plan">{{ script.timeAllocation.summary }}</p>
       <p v-if="live" class="warning">
         再次发布会更新本版本的在线课程。{{ live.activeScriptId === script?.scriptId
-          ? '该脚本正在使用，保存草稿或定稿也会同步到学生端。如需独立编辑，请重新生成脚本。' : '' }}
+          ? '该脚本已发布锁定，修改讲授段落保存时将自动克隆为新草稿，不会影响正在听课的学生。' : '' }}
       </p>
       <p v-if="loadFailed" role="alert">加载失败，请重试。 <el-button @click="load">重试</el-button></p>
       <div class="row">
@@ -37,8 +38,7 @@
       <div class="row">
         <strong>第 {{ index + 1 }} 段</strong>
         <el-tag>{{ roles[segment.role] }}</el-tag>
-        <span>关联块 {{ segment.blockId }}</span>
-        <el-tag v-for="chunk in segment.citedChunkIds" :key="chunk" type="success">引用 {{ chunk }}</el-tag>
+        <el-tag v-if="segment.citedChunkIds?.length" type="success">已引用 {{ segment.citedChunkIds.length }} 条资料</el-tag>
       </div>
       <div class="fields">
         <div class="field"><span class="field-label">角色</span>

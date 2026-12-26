@@ -7,6 +7,9 @@
           :label="`v${v.versionNo} · ${v.commitNote || ''}`" :value="v.versionId" />
       </el-select>
       <el-button size="small" :loading="loadingVersions" :disabled="patching" @click="emit('refresh-versions')">刷新</el-button>
+      <el-button v-if="isHistoricalVersion" size="small" type="warning" plain :loading="patching" @click="handleRestore">
+        撤销并恢复此版本
+      </el-button>
       <el-segmented v-model="subView" :options="viewOptions" size="small" aria-label="教案画布子视图" />
       <el-dropdown trigger="click" @command="handleExport">
         <el-button size="small" :loading="exporting" :disabled="!selectedVersionId" type="primary" plain>
@@ -57,9 +60,21 @@
       </template>
 
       <div v-if="subView === 'preview'" class="preview">
-        <a class="preview-link" :href="previewUrl" target="_blank" rel="noopener noreferrer">新窗口打开预览 ↗</a>
+        <div class="preview-bar">
+          <el-button size="small" text :disabled="iframeLoading" @click="loadPreviewHtml">刷新预览</el-button>
+          <button type="button" class="preview-link" :disabled="iframeLoading || !selectedVersionId" @click="openPreviewInNewWindow">
+            新窗口打开预览 ↗
+          </button>
+        </div>
+        <div v-if="previewError" class="snapshot-error-banner" role="alert">
+          <div class="snapshot-error-copy">
+            <strong>预览加载失败：</strong>
+            <span>{{ previewError }}</span>
+          </div>
+          <el-button size="small" type="primary" plain :loading="iframeLoading" @click="loadPreviewHtml">重试</el-button>
+        </div>
         <div class="document-frame" :aria-busy="iframeLoading">
-          <iframe :key="previewUrl" :src="previewUrl" title="课时 HTML 预览" sandbox="allow-scripts"
+          <iframe v-if="previewHtml" :key="previewRenderKey" :srcdoc="previewHtml" title="课时 HTML 预览" sandbox="allow-scripts"
             @load="iframeLoading = false" @error="iframeLoading = false" />
           <div v-if="iframeLoading" class="preview-loading" role="status">正在加载课时预览…</div>
         </div>
@@ -74,10 +89,9 @@
               :disabled="patching" @click="selectBlock(b)">
               <span class="block-meta">
                 <span class="type-badge" :class="{ 'type-code': b.blockType === 'CODE' }">{{ b.blockType }}</span>
-                <span class="mono-sm muted">{{ b.blockId }}</span>
               </span>
               <strong>{{ b.title }}</strong>
-              <span class="cite-badge">引用 {{ b.citedChunkIds?.length || 0 }} 条证据</span>
+              <span class="cite-badge">引用 {{ b.citedChunkIds?.length || 0 }} 条依据</span>
             </button>
             <button v-if="b.blockType === 'CODE' && b.codePayload?.sourceCode?.trim()" type="button" class="jump-button"
               @click="emit('jump-to-sandbox', b.blockId)">去沙箱调试 →</button>
@@ -87,11 +101,10 @@
         <section class="patch-editor">
           <div class="editor-heading">
             <h3>块级局部修订</h3>
-            <span class="lock-badge">40901 乐观锁保护</span>
+            <span class="lock-badge">不可变版本保护</span>
           </div>
           <div class="patch-meta mono-sm">
-            <span>blockId {{ patchForm.blockId || '—' }}</span>
-            <span>baseVersionId {{ selectedVersionId }}</span>
+            <span>当前版本 v{{ snapshot?.versionNo ?? '—' }}</span>
           </div>
           <el-form label-position="top" size="small" :disabled="patching" @submit.prevent>
             <el-form-item label="修订模式">
@@ -115,9 +128,14 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { buildLessonPreviewUrl, lessonApi } from '../../api/endpoints'
+import {
+  downloadAuthenticatedExport,
+  fetchAuthenticatedPreviewHtml,
+  lessonApi,
+} from '../../api/endpoints'
+import { createPreviewWindowManager } from '../../api/resourceClient'
 import { EXPORT_FORMATS } from '../../constants/workspace'
 import InteractiveLessonView from './InteractiveLessonView.vue'
 import ScriptPublishView from './ScriptPublishView.vue'
@@ -149,18 +167,89 @@ watch(subView, view => {
 })
 const cacheBust = ref(Date.now())
 const iframeLoading = ref(false)
+const previewHtml = ref('')
+const previewError = ref('')
+const previewRenderKey = ref(0)
+let previewRequestSeq = 0
+let previewAbortController = null
+const previewWindowManager = createPreviewWindowManager({ revokeDelayMs: 60_000 })
 const exporting = ref(false)
 const patching = ref(false)
 const patchForm = reactive({ blockId: '', mode: 'AI_PATCH', instructionOrContent: '' })
-const previewUrl = computed(() => props.selectedVersionId
-  ? buildLessonPreviewUrl(props.selectedVersionId, cacheBust.value)
-  : '')
 const nextVersionNo = computed(() => Number(props.currentVersionNo ?? 0) + 1)
+
+function revokeAllBlobUrls() {
+  previewWindowManager.revokeAll()
+}
+
+async function loadPreviewHtml() {
+  const versionId = props.selectedVersionId
+  if (!versionId) {
+    previewHtml.value = ''
+    previewError.value = ''
+    iframeLoading.value = false
+    return
+  }
+  previewAbortController?.abort()
+  previewAbortController = new AbortController()
+  const seq = ++previewRequestSeq
+  iframeLoading.value = true
+  previewError.value = ''
+  try {
+    const html = await fetchAuthenticatedPreviewHtml(versionId, cacheBust.value, {
+      signal: previewAbortController.signal,
+    })
+    if (seq !== previewRequestSeq || props.selectedVersionId !== versionId) return
+    previewHtml.value = html
+    previewRenderKey.value++
+  } catch (error) {
+    if (error?.name === 'AbortError' || seq !== previewRequestSeq) return
+    previewHtml.value = ''
+    previewError.value = error?.userMessage || error?.message || '无法加载课时预览，请重试'
+    iframeLoading.value = false
+  }
+}
+
+async function openPreviewInNewWindow() {
+  const versionId = props.selectedVersionId
+  if (!versionId) return
+  try {
+    const result = await previewWindowManager.openHtmlPreview(
+      () => previewHtml.value || fetchAuthenticatedPreviewHtml(versionId, cacheBust.value),
+      { shouldAbort: () => props.selectedVersionId !== versionId },
+    )
+    if (result.blocked) {
+      ElMessage.warning('浏览器拦截了新窗口弹出，请允许弹窗后重试')
+    }
+  } catch (error) {
+    ElMessage.error(error?.userMessage || error?.message || '打开预览窗口失败')
+  }
+}
 
 watch([() => props.selectedVersionId, () => props.snapshot], () => {
   cacheBust.value = Math.max(Date.now(), cacheBust.value + 1)
+  previewHtml.value = ''
+  previewError.value = ''
+  revokeAllBlobUrls()
+  if (subView.value === 'preview' && props.selectedVersionId) {
+    void loadPreviewHtml()
+  }
 }, { immediate: true })
-watch([previewUrl, subView], ([url, view]) => { iframeLoading.value = Boolean(url) && view === 'preview' })
+
+watch(subView, (view) => {
+  if (view === 'preview' && props.selectedVersionId) {
+    void loadPreviewHtml()
+  } else {
+    previewAbortController?.abort()
+    iframeLoading.value = false
+  }
+})
+
+onBeforeUnmount(() => {
+  previewRequestSeq++
+  previewAbortController?.abort()
+  revokeAllBlobUrls()
+})
 
 watch(() => props.selectedVersionId, () => {
   publishOpened.value = subView.value === 'publish'
@@ -220,21 +309,49 @@ async function submitPatch() {
   }
 }
 
+const isHistoricalVersion = computed(() => {
+  if (!props.selectedVersionId || !props.versions?.length) return false
+  return props.versions[0]?.versionId !== props.selectedVersionId
+})
+
+async function handleRestore() {
+  if (!props.selectedVersionId || patching.value) return
+  patching.value = true
+  try {
+    const commit = await lessonApi.restore(props.selectedVersionId)
+    ElMessage.success(`已恢复为新版本 v${commit.versionNo}`)
+    emit('version-patched', commit.versionId)
+  } catch (error) {
+    console.warn('恢复历史版本失败', error)
+  } finally {
+    patching.value = false
+  }
+}
+
 async function handleExport(format) {
   if (!props.selectedVersionId || exporting.value) return
   exporting.value = true
   try {
     const res = await lessonApi.exportLesson(props.selectedVersionId, format)
     if (res.downloadUrl) {
+      const ext = String(format || 'html').toLowerCase()
+      const fallbackName = `lesson-v${props.currentVersionNo ?? '1'}.${ext}`
+      const { blob, fileName } = await downloadAuthenticatedExport(res.downloadUrl, fallbackName)
+      const blobUrl = URL.createObjectURL(blob)
       const link = document.createElement('a')
-      link.href = res.downloadUrl
-      link.download = ''
+      link.href = blobUrl
+      link.download = fileName
       document.body.appendChild(link)
-      link.click()
-      link.remove()
+      try {
+        link.click()
+      } finally {
+        link.remove()
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+      }
     }
     ElMessage.success(`${format} 导出成功`)
   } catch (error) {
+    ElMessage.error(error?.userMessage || error?.message || `${format} 导出或下载失败`)
     console.warn('导出课时失败', error)
   } finally {
     exporting.value = false
@@ -259,8 +376,9 @@ async function handleExport(format) {
 .version-select { width: clamp(148px, 32%, 196px); }
 .toolbar :deep(.el-segmented) { max-width: 100%; overflow-x: auto; }
 .preview { gap: 8px; }
-.preview-link, .jump-button { color: var(--accent); font: 600 12px var(--font-sans); }
-.preview-link { align-self: flex-end; }
+.preview-bar { display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
+.preview-link, .jump-button { color: var(--accent); font: 600 12px var(--font-sans); border: 0; background: transparent; cursor: pointer; }
+.preview-link:disabled { color: var(--text-muted); cursor: not-allowed; }
 .document-frame {
   position: relative;
   flex: 1;

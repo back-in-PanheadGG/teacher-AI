@@ -56,6 +56,7 @@ public class MaterialService {
     private final TaskEventPublisher taskEventPublisher;
     private final TransactionTemplate transactionTemplate;
     private final KnowledgeProperties properties;
+    private final Object[] uploadLocks = java.util.stream.IntStream.range(0, 128).mapToObj(i -> new Object()).toArray();
 
     public MaterialService(KbMaterialRepository materialRepository,
                            KbChunkRepository chunkRepository,
@@ -99,15 +100,22 @@ public class MaterialService {
         String tag = normalizeUsageTag(usageTag);
         String materialId = IdGenerator.prefixed("mat-", 16);
         MaterialStorageService.StoredFile stored = storageService.store(projectId, materialId, extension, file);
+        Object lock = uploadLocks[Math.floorMod((projectId + ":" + stored.sha256()).hashCode(), uploadLocks.length)];
         try {
-            PreUploadResult prepared = transactionTemplate.execute(status ->
-                    persistAndCreateTask(projectId, materialId, originalName, extension, tag, stored));
-            if (prepared == null) {
-                throw new BusinessException(ErrorCode.INTERNAL_ERROR, "资料入库失败");
+            PreUploadResult prepared;
+            synchronized (lock) {
+                prepared = transactionTemplate.execute(status ->
+                        persistAndCreateTask(projectId, materialId, originalName, extension, tag, stored));
+                if (prepared == null) {
+                    throw new BusinessException(ErrorCode.INTERNAL_ERROR, "资料入库失败");
+                }
+                if (prepared.needsParse()) {
+                    // 在释放并发上传锁前先登记真实在途 taskId，确保紧随其后的并发重复上传复用该真实任务
+                    parseWorker.registerActiveTask(prepared.response().materialId(), prepared.response().taskId());
+                }
             }
             if (prepared.reusedExisting()) {
                 storageService.delete(stored.relativePath());
-                return prepared.response();
             }
             if (prepared.needsParse()) {
                 parseWorker.submit(prepared.response().materialId(), prepared.response().taskId());
@@ -143,7 +151,7 @@ public class MaterialService {
         return new PageResult<>(items, chunkPage.getTotalElements(), safePage, safeSize);
     }
 
-    /** 失败重试或重新索引：基于已存储原件重建切片与向量索引（解析中返回 40902）。 */
+    /** 失败重试或重新索引：基于已存储原件重建切片与向量索引（排队或解析中均返回 40902，防并发重建重复切片）。 */
     public MaterialUploadResponse reindex(String materialId) {
         KbMaterialEntity material = requireMaterial(materialId);
         projectOwnershipChecker.requireOwnedProject(material.getProjectId());
@@ -151,22 +159,44 @@ public class MaterialService {
         MaterialUploadResponse response = transactionTemplate.execute(status -> {
             KbMaterialEntity current = materialRepository.findById(materialId)
                     .orElseThrow(() -> new BusinessException(ErrorCode.MATERIAL_NOT_FOUND, "资料不存在: " + materialId));
-            if (current.getStatus() == MaterialStatus.PARSING) {
+            if (current.getStatus() == MaterialStatus.PARSING
+                    || current.getStatus() == MaterialStatus.PENDING
+                    || parseWorker.findActiveTaskId(materialId).isPresent()) {
                 throw new BusinessException(ErrorCode.MATERIAL_PARSING_LOCKED,
-                        "资料《" + current.getFileName() + "》正在解析中，请稍后再试");
+                        "资料《" + current.getFileName() + "》正在排队或解析中，请稍后再试");
             }
             java.nio.file.Path file = storageService.resolve(current.getFilePath());
             if (!java.nio.file.Files.exists(file)) {
                 throw new BusinessException(ErrorCode.PARSE_FAILED,
                         "原件文件已不存在，请重新上传资料《" + current.getFileName() + "》");
             }
-            current.setStatus(MaterialStatus.PENDING);
-            current.setErrorMsg(null);
-            current.setUpdatedAt(Instant.now());
-            materialRepository.save(current);
+            // 使用条件更新原子占位，避免并发 reindex 同时越过 PENDING/PARSING 校验导致重复任务与切片竞争
+            int claimed = materialRepository.transitionStatusIfNotIn(
+                    materialId, MaterialStatus.PENDING, Instant.now(),
+                    List.of(MaterialStatus.PENDING, MaterialStatus.PARSING));
+            if (claimed == 0) {
+                throw new BusinessException(ErrorCode.MATERIAL_PARSING_LOCKED,
+                        "资料《" + current.getFileName() + "》正在排队或解析中，请稍后再试");
+            }
             String taskId = taskEventPublisher.createTask(
                     current.getProjectId(), TaskType.PARSE,
-                    "开始重新解析与向量化《" + current.getFileName() + "》");
+                    "开始重新解析与向量化《" + current.getFileName() + "》",
+                    Map.of("materialId", current.getMaterialId()));
+            if (!parseWorker.tryRegisterActiveTask(current.getMaterialId(), taskId)) {
+                throw new BusinessException(ErrorCode.MATERIAL_PARSING_LOCKED,
+                        "资料《" + current.getFileName() + "》正在排队或解析中，请稍后再试");
+            }
+            if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                        new org.springframework.transaction.support.TransactionSynchronization() {
+                            @Override
+                            public void afterCompletion(int txStatus) {
+                                if (txStatus != STATUS_COMMITTED) {
+                                    parseWorker.clearActiveTask(current.getMaterialId(), taskId);
+                                }
+                            }
+                        });
+            }
             return new MaterialUploadResponse(current.getMaterialId(), taskId, MaterialStatus.PENDING);
         });
         if (response == null) {
@@ -211,20 +241,63 @@ public class MaterialService {
     private PreUploadResult persistAndCreateTask(String projectId, String materialId, String fileName,
                                                  String extension, String usageTag,
                                                  MaterialStorageService.StoredFile stored) {
-        // 同项目内同 SHA-256 且已 READY 直接秒传复用
+        // 同项目内同 SHA-256 且已 READY 或正在解析（PENDING/PARSING）直接去重复用，防止并发重复上传产生冗余切片
         Optional<KbMaterialEntity> duplicate = materialRepository
-                .findFirstByProjectIdAndSha256AndStatusOrderByCreatedAtAsc(projectId, stored.sha256(), MaterialStatus.READY);
+                .findFirstByProjectIdAndSha256AndStatusInOrderByCreatedAtAsc(
+                        projectId, stored.sha256(), List.of(MaterialStatus.READY, MaterialStatus.PARSING, MaterialStatus.PENDING));
         if (duplicate.isPresent()) {
             KbMaterialEntity existing = duplicate.get();
-            String reusedTaskId = taskEventPublisher.createTask(projectId, TaskType.PARSE,
-                    "检测到与《" + existing.getFileName() + "》内容完全一致（SHA-256 相同），直接复用已有解析结果");
-            taskEventPublisher.updateProgress(reusedTaskId, TaskStatus.SUCCEEDED, 100,
-                    "秒传命中：复用《" + existing.getFileName() + "》的 " + existing.getChunkCount() + " 条证据切片",
-                    Map.of("materialId", existing.getMaterialId(), "chunkCount", existing.getChunkCount(),
-                            "deduplicated", true, "status", "READY"));
-            log.info("秒传命中: projectId={}, 新文件={} 复用资料={}", projectId, fileName, existing.getMaterialId());
+            if (existing.getStatus() == MaterialStatus.READY) {
+                String reusedTaskId = taskEventPublisher.createTask(projectId, TaskType.PARSE,
+                        "检测到与《" + existing.getFileName() + "》内容完全一致（SHA-256 相同），直接复用已有解析结果",
+                        Map.of("materialId", existing.getMaterialId()));
+                taskEventPublisher.updateProgress(reusedTaskId, TaskStatus.SUCCEEDED, 100,
+                        "秒传命中：复用《" + existing.getFileName() + "》的 " + existing.getChunkCount() + " 条证据切片",
+                        Map.of("materialId", existing.getMaterialId(), "chunkCount", existing.getChunkCount(),
+                                "deduplicated", true, "status", "READY"));
+                log.info("秒传命中: projectId={}, 新文件={} 复用资料={}", projectId, fileName, existing.getMaterialId());
+                return new PreUploadResult(
+                        new MaterialUploadResponse(existing.getMaterialId(), reusedTaskId, MaterialStatus.READY), true, false);
+            }
+            Optional<String> activeTaskId = parseWorker.findActiveTaskId(existing.getMaterialId());
+            if (activeTaskId.isPresent()) {
+                log.info("并发重复上传去重: projectId={}, 新文件={} 复用在途资料={} 与真实原任务={}",
+                        projectId, fileName, existing.getMaterialId(), activeTaskId.get());
+                return new PreUploadResult(
+                        new MaterialUploadResponse(existing.getMaterialId(), activeTaskId.get(), existing.getStatus()),
+                        true, false);
+            }
+            // 检查是否存在跨重启遗留的持久化未完成任务：优先复用原 taskId 恢复执行（并终结多余旧任务），绝不留悬空任务
+            List<com.teacherai.contract.task.AsyncTaskDTO> persistedForMaterial = taskEventPublisher
+                    .findIncompleteTasks(TaskType.PARSE).stream()
+                    .filter(t -> existing.getMaterialId().equals(extractMaterialId(t.payload())))
+                    .toList();
+            if (!persistedForMaterial.isEmpty()) {
+                var latestTask = persistedForMaterial.getLast();
+                for (int i = 0; i < persistedForMaterial.size() - 1; i++) {
+                    var stale = persistedForMaterial.get(i);
+                    try {
+                        taskEventPublisher.updateProgress(stale.taskId(), TaskStatus.FAILED, stale.progress(),
+                                "重复遗留解析任务已取消，已收敛至任务 " + latestTask.taskId(),
+                                Map.of("materialId", existing.getMaterialId(), "supersededBy", latestTask.taskId()));
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                log.info("复用持久化未完成任务恢复解析: projectId={}, materialId={}, taskId={}",
+                        projectId, existing.getMaterialId(), latestTask.taskId());
+                return new PreUploadResult(
+                        new MaterialUploadResponse(existing.getMaterialId(), latestTask.taskId(), existing.getStatus()),
+                        true, true);
+            }
+            // 若数据库遗留无 task 关联的孤儿 PENDING/PARSING（如旧版写入），为其补发带 materialId 关联的真实解析任务
+            String resumedTaskId = taskEventPublisher.createTask(projectId, TaskType.PARSE,
+                    "检测到《" + existing.getFileName() + "》未完成解析，重新投递解析任务",
+                    Map.of("materialId", existing.getMaterialId()));
+            log.info("恢复未完成解析资料: projectId={}, materialId={}, taskId={}",
+                    projectId, existing.getMaterialId(), resumedTaskId);
             return new PreUploadResult(
-                    new MaterialUploadResponse(existing.getMaterialId(), reusedTaskId, MaterialStatus.READY), true, false);
+                    new MaterialUploadResponse(existing.getMaterialId(), resumedTaskId, existing.getStatus()),
+                    true, true);
         }
 
         Instant now = Instant.now();
@@ -242,8 +315,18 @@ public class MaterialService {
         entity.setUpdatedAt(now);
         materialRepository.save(entity);
 
-        String taskId = taskEventPublisher.createTask(projectId, TaskType.PARSE, "收到资料《" + fileName + "》，排队解析中");
+        String taskId = taskEventPublisher.createTask(projectId, TaskType.PARSE,
+                "收到资料《" + fileName + "》，排队解析中",
+                Map.of("materialId", materialId));
         return new PreUploadResult(new MaterialUploadResponse(materialId, taskId, MaterialStatus.PENDING), false, true);
+    }
+
+    private static String extractMaterialId(Object payload) {
+        if (payload instanceof Map<?, ?> map) {
+            Object val = map.get("materialId");
+            return val == null ? null : String.valueOf(val);
+        }
+        return null;
     }
 
     private MaterialSummaryDTO toSummary(KbMaterialEntity e) {

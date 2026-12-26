@@ -70,6 +70,11 @@ public class PersistentLessonService extends LessonService {
         return super.getCodeBlocks(versionId);
     }
 
+    @Override public java.util.Optional<CodeBlockDTO> getCodeBlock(String versionId, String blockId) {
+        ownership.requireOwnedProject(getVersion(versionId).projectId());
+        return super.getCodeBlock(versionId, blockId);
+    }
+
     @Override protected void store(LessonSnapshotDTO snapshot) {
         // The unique project/version pair is the compare-and-swap across JVMs.
         try {

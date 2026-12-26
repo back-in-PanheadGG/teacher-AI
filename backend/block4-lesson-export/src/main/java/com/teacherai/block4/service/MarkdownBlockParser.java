@@ -1,5 +1,7 @@
 package com.teacherai.block4.service;
 
+import com.teacherai.block4.render.MathFormatHelper;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -199,13 +201,6 @@ final class MarkdownBlockParser {
         while (i < n) {
             char ch = raw.charAt(i);
 
-            // Escaped markdown punctuation: \* \` \_ \[ \]
-            if (ch == '\\' && i + 1 < n && "\\`*_{}[]()#+-.!|".indexOf(raw.charAt(i + 1)) >= 0) {
-                buf.append(raw.charAt(i + 1));
-                i += 2;
-                continue;
-            }
-
             // Inline code: `...` (highest precedence; inner characters kept verbatim)
             if (ch == '`') {
                 int close = raw.indexOf('`', i + 1);
@@ -215,6 +210,54 @@ final class MarkdownBlockParser {
                     i = close + 1;
                     continue;
                 }
+            }
+
+            // LaTeX display/inline math: \[...\], \(...\), $$...$$, $...$ -> clean readable Unicode math
+            if (raw.startsWith("\\[", i)) {
+                int close = raw.indexOf("\\]", i + 2);
+                if (close > i + 2) {
+                    buf.append(MathFormatHelper.toReadableUnicodeMath(raw.substring(i + 2, close)));
+                    i = close + 2;
+                    continue;
+                }
+            }
+            if (raw.startsWith("\\(", i)) {
+                int close = raw.indexOf("\\)", i + 2);
+                if (close > i + 2) {
+                    buf.append(MathFormatHelper.toReadableUnicodeMath(raw.substring(i + 2, close)));
+                    i = close + 2;
+                    continue;
+                }
+            }
+            if (raw.startsWith("$$", i)) {
+                int close = raw.indexOf("$$", i + 2);
+                if (close > i + 2) {
+                    buf.append(MathFormatHelper.toReadableUnicodeMath(raw.substring(i + 2, close)));
+                    i = close + 2;
+                    continue;
+                }
+            }
+            if (ch == '$' && (i == 0 || raw.charAt(i - 1) != '\\')) {
+                int close = raw.indexOf('$', i + 1);
+                if (close > i + 1) {
+                    String inner = raw.substring(i + 1, close);
+                    char nextCh = close + 1 < n ? raw.charAt(close + 1) : '\0';
+                    if (inner.indexOf('\n') < 0 && !inner.isBlank()
+                            && !Character.isWhitespace(inner.charAt(0))
+                            && !Character.isWhitespace(inner.charAt(inner.length() - 1))
+                            && !Character.isDigit(nextCh)) {
+                        buf.append(MathFormatHelper.toReadableUnicodeMath(inner));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+
+            // Escaped markdown punctuation (do NOT strip LaTeX brackets \( \) \[ \] \{ \})
+            if (ch == '\\' && i + 1 < n && "\\`*_#+-.!|".indexOf(raw.charAt(i + 1)) >= 0) {
+                buf.append(raw.charAt(i + 1));
+                i += 2;
+                continue;
             }
 
             // Markdown link: [text](url) -> keep readable text
@@ -240,18 +283,30 @@ final class MarkdownBlockParser {
                 int close = raw.indexOf("***", i + 3);
                 if (close > i + 3) {
                     flushPlain(spans, buf);
-                    spans.add(new InlineSpan(raw.substring(i + 3, close), InlineStyle.BOLD_ITALIC));
+                    appendStyledNested(spans, raw.substring(i + 3, close), InlineStyle.BOLD_ITALIC);
                     i = close + 3;
                     continue;
                 }
             }
 
-            // Bold: **...**
-            if (raw.startsWith("**", i)) {
-                int close = findClosingMarker(raw, "**", i + 2);
+            // Bold: **...** or __...__
+            if (raw.startsWith("**", i) || raw.startsWith("__", i)) {
+                String marker = raw.substring(i, i + 2);
+                int close = findClosingMarker(raw, marker, i + 2);
                 if (close > i + 2) {
                     flushPlain(spans, buf);
-                    spans.add(new InlineSpan(raw.substring(i + 2, close), InlineStyle.BOLD));
+                    appendStyledNested(spans, raw.substring(i + 2, close), InlineStyle.BOLD);
+                    i = close + 2;
+                    continue;
+                }
+            }
+
+            // Strikethrough: ~~...~~
+            if (raw.startsWith("~~", i)) {
+                int close = raw.indexOf("~~", i + 2);
+                if (close > i + 2) {
+                    flushPlain(spans, buf);
+                    spans.addAll(parseInline(raw.substring(i + 2, close)));
                     i = close + 2;
                     continue;
                 }
@@ -262,7 +317,7 @@ final class MarkdownBlockParser {
                 int close = findItalicClose(raw, i + 1);
                 if (close > i + 1) {
                     flushPlain(spans, buf);
-                    spans.add(new InlineSpan(raw.substring(i + 1, close), InlineStyle.ITALIC));
+                    appendStyledNested(spans, raw.substring(i + 1, close), InlineStyle.ITALIC);
                     i = close + 1;
                     continue;
                 }
@@ -281,6 +336,22 @@ final class MarkdownBlockParser {
             sb.append(span.text());
         }
         return sb.toString();
+    }
+
+    private static void appendStyledNested(List<InlineSpan> target, String inner, InlineStyle outerStyle) {
+        List<InlineSpan> nested = parseInline(inner);
+        for (InlineSpan span : nested) {
+            if (span.style() == InlineStyle.CODE) {
+                target.add(span);
+            } else if (span.style() == InlineStyle.PLAIN) {
+                target.add(new InlineSpan(span.text(), outerStyle));
+            } else if ((outerStyle == InlineStyle.BOLD && span.style() == InlineStyle.ITALIC)
+                    || (outerStyle == InlineStyle.ITALIC && span.style() == InlineStyle.BOLD)) {
+                target.add(new InlineSpan(span.text(), InlineStyle.BOLD_ITALIC));
+            } else {
+                target.add(span);
+            }
+        }
     }
 
     private static void flushPlain(List<InlineSpan> spans, StringBuilder buf) {
@@ -319,22 +390,87 @@ final class MarkdownBlockParser {
 
     private static boolean isTableRow(String line) {
         String trimmed = line.trim();
-        return trimmed.contains("|") && trimmed.split("\\|", -1).length >= 2;
+        return trimmed.contains("|") && splitTableCells(trimmed).size() >= 2;
     }
 
     private static List<List<InlineSpan>> parseTableCells(String line) {
-        String trimmed = line.trim();
-        if (trimmed.startsWith("|")) {
-            trimmed = trimmed.substring(1);
-        }
-        if (trimmed.endsWith("|")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        String[] parts = trimmed.split("\\|", -1);
-        List<List<InlineSpan>> cells = new ArrayList<>(parts.length);
+        List<String> parts = splitTableCells(line);
+        List<List<InlineSpan>> cells = new ArrayList<>(parts.size());
         for (String part : parts) {
-            cells.add(parseInline(part.trim()));
+            cells.add(parseInline(part));
         }
+        return cells;
+    }
+
+    private static List<String> splitTableCells(String line) {
+        String s = line == null ? "" : line.trim();
+        if (s.startsWith("|")) {
+            s = s.substring(1);
+        }
+        if (s.endsWith("|") && !s.endsWith("\\|")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        List<String> cells = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inCode = false;
+        String mathCloser = null;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            char next = i + 1 < s.length() ? s.charAt(i + 1) : '\0';
+            if (inCode) {
+                if (ch == '`') inCode = false;
+                current.append(ch);
+                continue;
+            }
+            if (mathCloser != null) {
+                if ("$$".equals(mathCloser) && ch == '$' && next == '$') {
+                    current.append("$$"); i++; mathCloser = null; continue;
+                }
+                if ("\\)".equals(mathCloser) && ch == '\\' && next == ')') {
+                    current.append("\\)"); i++; mathCloser = null; continue;
+                }
+                if ("\\]".equals(mathCloser) && ch == '\\' && next == ']') {
+                    current.append("\\]"); i++; mathCloser = null; continue;
+                }
+                if ("$".equals(mathCloser) && ch == '$' && (i == 0 || s.charAt(i - 1) != '\\')) {
+                    current.append('$'); mathCloser = null; continue;
+                }
+                current.append(ch);
+                continue;
+            }
+            if (ch == '\\' && next == '|') {
+                current.append('|'); i++; continue;
+            }
+            if (ch == '`' && s.indexOf('`', i + 1) > i) {
+                inCode = true; current.append(ch); continue;
+            }
+            if (ch == '\\' && next == '(' && s.indexOf("\\)", i + 2) > i + 1) {
+                mathCloser = "\\)"; current.append("\\("); i++; continue;
+            }
+            if (ch == '\\' && next == '[' && s.indexOf("\\]", i + 2) > i + 1) {
+                mathCloser = "\\]"; current.append("\\["); i++; continue;
+            }
+            if (ch == '$' && next == '$' && s.indexOf("$$", i + 2) > i + 1) {
+                mathCloser = "$$"; current.append("$$"); i++; continue;
+            }
+            if (ch == '$' && (i == 0 || s.charAt(i - 1) != '\\') && next != '$') {
+                int close = s.indexOf('$', i + 1);
+                if (close > i + 1) {
+                    String inner = s.substring(i + 1, close);
+                    if (!inner.isBlank() && !Character.isWhitespace(inner.charAt(0))
+                            && !Character.isWhitespace(inner.charAt(inner.length() - 1))) {
+                        mathCloser = "$"; current.append('$'); continue;
+                    }
+                }
+            }
+            if (ch == '|') {
+                cells.add(current.toString().trim());
+                current.setLength(0);
+                continue;
+            }
+            current.append(ch);
+        }
+        cells.add(current.toString().trim());
         return cells;
     }
 }

@@ -1,7 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getStudentId } from '../api/studentApi'
-import { describeLearningState } from '../kernel/narrationEngine'
 import { navigateToStudentCatalog, navigateToTeacher } from '../kernel/studentRouter'
 import { useStudentSession } from '../composables/useStudentSession'
 import KnowledgeDirectoryPanel from '../components/KnowledgeDirectoryPanel.vue'
@@ -14,8 +13,8 @@ const props = defineProps({
   embedded: Boolean, fanyaUserId: String, fanyaCourseId: String,
 })
 const classroom = useStudentSession()
-const { course, session, script, state, bookmark, loading, error, player, playing,
-  turns, streamingTurn, speakAnswers, assessing, quizFeedback } = classroom
+const { course, session, script, state, effectiveState, bookmark, loading, error, player, playing,
+  lectureIntent, localPaused, turns, streamingTurn, speakAnswers, assessing, quizFeedback } = classroom
 const segment = computed(() => script.value?.segments[bookmark.value?.segmentIndex])
 const locked = computed(() => busy.value || !!session.value?.resumeAnchor)
 const tabs = { lecture: '课件讲授', qa: '实时答疑', directory: '知识点进度' }
@@ -43,17 +42,26 @@ async function load() {
 function syncStudent(event) {
   if (!event.key || event.key === 'studentId') void load()
 }
+function handleOnline() {
+  if (error.value) void load()
+}
+function handlePageHide() {
+  player.stop()
+  classroom.flushProgress()
+}
 onMounted(() => {
   previousTitle = document.title
   void load()
-  window.addEventListener('online', load)
+  window.addEventListener('online', handleOnline)
   window.addEventListener('storage', syncStudent)
+  window.addEventListener('pagehide', handlePageHide)
 })
 watch(() => [props.publicationId, props.embedded, props.fanyaUserId, props.fanyaCourseId], load)
 onUnmounted(() => {
   revision++
-  window.removeEventListener('online', load)
+  window.removeEventListener('online', handleOnline)
   window.removeEventListener('storage', syncStudent)
+  window.removeEventListener('pagehide', handlePageHide)
   document.title = previousTitle
 })
 
@@ -72,8 +80,8 @@ function select(index) {
   void run(classroom.jumpToSegment, index)
 }
 function pause() {
-  if (playing.value) void run(classroom.pause)
-  else player.stop()
+  if (playing.value || lectureIntent.value || player.active.value) void run(classroom.pause)
+  else player.pause()
 }
 function interrupt() {
   pause()
@@ -82,18 +90,32 @@ function interrupt() {
 }
 async function read(turn) {
   const token = revision
-  if (playing.value && !await run(classroom.pause)) return
+  if ((playing.value || lectureIntent.value || player.active.value) && !await run(classroom.pause)) return
   if (token === revision) {
-    const text = [turn.evidenceInsufficient && (turn.evidenceNotice || '依据不足'), turn.answer].filter(Boolean)
+    const body = turn.speechText || turn.answer
+    const text = [turn.evidenceInsufficient && (turn.evidenceNotice || '依据不足'), body].filter(Boolean)
     void run(player.speakOneShot, text.join('。'), bookmark.value.playbackRate)
   }
 }
-async function ask(text, options) {
+async function ask(text, options = {}) {
   const token = revision
   busy.value = true
   mini.value = null
-  await run(classroom.interruptWithQuestion, text, options)
-  if (token === revision) busy.value = false
+  try {
+    const result = await classroom.interruptWithQuestion(text, options)
+    if (token === revision && result) options.onSuccess?.()
+  } catch (cause) {
+    if (token === revision) {
+      error.value = cause
+      options.onError?.(cause)
+    }
+  } finally {
+    if (token === revision) busy.value = false
+  }
+}
+function cancelQa() {
+  classroom.cancelStream()
+  busy.value = false
 }
 async function submit({ quizId, blockId, selectedKey }) {
   if (busy.value) return
@@ -136,7 +158,7 @@ function resume() {
       <button @click="navigateToStudentCatalog">返回选课列表</button>
       <h1 v-if="course">{{ course.publication.courseTitle }} · v{{ course.publication.versionNo }}</h1>
       <small>{{ session?.studentId || getStudentId() }}</small>
-      <span v-if="session" class="badge">{{ describeLearningState(state).label }}</span>
+      <span v-if="session" class="badge">{{ effectiveState.label }}</span>
       <button @click="navigateToTeacher">进入教师端</button>
     </header>
     <p v-if="error" role="alert">{{ error.userMessage || error.message }} <button @click="load">重新加载</button></p>
@@ -156,16 +178,19 @@ function resume() {
             :segments="script.segments" :segment="segment" :feedback="exercise" :locked="locked"
             @select-segment="select" @submit-exercise="submit" />
           <LecturePlayerBar :segment="segment" :bookmark="bookmark" :total="script.segments.length"
-            :state="state" :playing="playing" :player="player" :locked="locked"
+            :state="state" :playing="playing" :player="player" :locked="locked" :local-paused="localPaused"
+            :effective-state="effectiveState"
             @prev="run(classroom.prevSegment)" @next="run(classroom.nextSegment)"
             @toggle="run(classroom.togglePlay)" @replay="run(classroom.replaySegment)"
             @rate="run(classroom.setRate, $event)" @interrupt="interrupt" />
         </div>
         <RealtimeQaDrawer ref="drawer" class="pane" :class="{ active: tab === 'qa' }"
-          :reading="player.playing.value && !playing"
+          :reading="player.sourceKind.value === 'qa' && player.active.value"
+          :effective-state="effectiveState" :player-state="player.playerState.value"
+          :source-kind="player.sourceKind.value" :local-paused="localPaused"
           :session="session" :segments="script.segments" :turns="turns" :streaming="streamingTurn"
           :assessing="assessing" :busy="busy" :feedback="mini" v-model:speak-answers="speakAnswers"
-          @pause="pause" @read="read" @ask="ask" @submit-quiz="submit" @understand="understand" @resume="resume" />
+          @pause="pause" @read="read" @ask="ask" @cancel-stream="cancelQa" @submit-quiz="submit" @understand="understand" @resume="resume" />
       </main>
     </template>
   </div>

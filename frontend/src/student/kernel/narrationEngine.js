@@ -54,6 +54,16 @@ export function buildBookmarkFromCursor(script, segmentIndex, sentenceIndex, off
   }
 }
 
+export const PLAYER_STATES = Object.freeze({
+  IDLE: 'IDLE',
+  PREPARING: 'PREPARING',
+  SPEAKING: 'SPEAKING',
+  PAUSED: 'PAUSED',
+  BLOCKED: 'BLOCKED',
+  UNAVAILABLE: 'UNAVAILABLE',
+  FINISHED: 'FINISHED',
+})
+
 const states = {
   IDLE: ['未开始', 'info'],
   PLAYING: ['讲授中', 'success'],
@@ -68,4 +78,61 @@ const states = {
 export function describeLearningState(state) {
   const [label, tone] = Object.hasOwn(states, state) ? states[state] : ['未知状态', 'info']
   return { label, tone }
+}
+
+/**
+ * 结合服务端学习会话状态与本地真实播放器事件状态，诚实展示前端状态徽章（全课堂唯一真源）：
+ * - 服务端 PLAYING 不能单独触发“讲授中”；仅当本地播放器收到真实 onstart/playing 进入 SPEAKING 才显示“讲授中”；
+ * - 每一句准备阶段显示“准备讲授”；自动播放拦截或语音不可用时立即停止并提示真实原因；
+ * - 本地暂停时即便服务端 PAUSE 同步失败，也不继续虚假显示“讲授中”；
+ * - 准确区分讲授中、准备讲授、正在答疑、正在朗读回答、已暂停与语音不可用。
+ */
+export function describeEffectivePlaybackState(serverState, playerState, localPaused = false, options = {}) {
+  const { sourceKind = 'none', streaming = false, assessing = false } = options || {}
+
+  if (sourceKind === 'qa') {
+    if (playerState === PLAYER_STATES.SPEAKING) {
+      return { label: '正在朗读回答', tone: 'primary' }
+    }
+    if (playerState === PLAYER_STATES.PREPARING) {
+      return { label: '准备朗读回答', tone: 'info' }
+    }
+  }
+  if (assessing || serverState === 'ASSESSING') {
+    return { label: '理解评估中', tone: 'warning' }
+  }
+  if (streaming) {
+    return { label: '正在答疑', tone: 'primary' }
+  }
+  if (serverState === 'PLAYING') {
+    if (localPaused || playerState === PLAYER_STATES.PAUSED) {
+      return { label: '已暂停', tone: 'info' }
+    }
+    if (playerState === PLAYER_STATES.SPEAKING) {
+      return { label: '讲授中', tone: 'success' }
+    }
+    if (playerState === PLAYER_STATES.PREPARING) {
+      return { label: '准备讲授', tone: 'info' }
+    }
+    if (playerState === PLAYER_STATES.BLOCKED) {
+      return { label: '等待手动播放', tone: 'warning' }
+    }
+    if (playerState === PLAYER_STATES.UNAVAILABLE) {
+      return { label: '语音不可用', tone: 'danger' }
+    }
+    return { label: '已暂停', tone: 'info' }
+  }
+  if (serverState === 'ANSWERING') {
+    if (playerState === PLAYER_STATES.UNAVAILABLE) {
+      return { label: '语音不可用', tone: 'danger' }
+    }
+    return { label: '正在答疑', tone: 'primary' }
+  }
+  if (serverState === 'RESUMING' && playerState === PLAYER_STATES.PREPARING) {
+    return { label: '准备续讲', tone: 'primary' }
+  }
+  if (playerState === PLAYER_STATES.UNAVAILABLE && (serverState === 'IDLE' || serverState === 'PAUSED' || serverState === 'RESUMING')) {
+    return { label: '语音不可用', tone: 'danger' }
+  }
+  return describeLearningState(serverState)
 }

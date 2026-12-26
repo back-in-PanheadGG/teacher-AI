@@ -67,8 +67,16 @@ public class AdaptiveLearningService {
         this.json = json;
     }
 
+    private String currentStudent() {
+        String student = actors.currentStudentId();
+        if (!actors.isStudentRole() || !hasText(student)) {
+            throw new BusinessException(FORBIDDEN, "仅学生角色可访问学习会话");
+        }
+        return student;
+    }
+
     private LearnSessionEntity owned(LearnSessionEntity s) {
-        if (!s.getStudentId().equals(actors.currentStudentId())) throw new BusinessException(FORBIDDEN);
+        if (!s.getStudentId().equals(currentStudent())) throw new BusinessException(FORBIDDEN);
         return s;
     }
 
@@ -121,7 +129,7 @@ public class AdaptiveLearningService {
 
     public LearningSessionDTO startOrResume(StartSessionRequest request) {
         if (!hasText(request.publicationId())) throw new BusinessException(BAD_REQUEST);
-        String student = actors.currentStudentId();
+        String student = currentStudent();
         var course = courses.findPublishedCourse(request.publicationId())
                 .filter(c -> c.status() == PublicationStatus.PUBLISHED)
                 .orElseThrow(() -> new BusinessException(COURSE_NOT_PUBLISHED));
@@ -168,7 +176,7 @@ public class AdaptiveLearningService {
 
     @Transactional(readOnly = true)
     public List<LearningSessionDTO> list(String publicationId) {
-        String student = actors.currentStudentId();
+        String student = currentStudent();
         var all = hasText(publicationId)
                 ? sessions.findByStudentIdAndPublicationIdOrderByUpdatedAtDesc(student, publicationId)
                 : sessions.findByStudentIdOrderByUpdatedAtDesc(student);
@@ -240,7 +248,9 @@ public class AdaptiveLearningService {
             }
             s.setCompletedSegmentIdsJson(json.writeValueAsString(done));
             s.setProgressPercent(done.size() * 100 / script.size());
-            if (done.size() == script.size() && s.getState().equals(PLAYING.name())) target = COMPLETED;
+            if (done.size() == script.size() && (s.getState().equals(PLAYING.name()) || s.getState().equals(PAUSED.name()))) {
+                target = COMPLETED;
+            }
         }
         transition(s, target);
         s.setCurrentBookmarkJson(json.writeValueAsString(b));
@@ -249,7 +259,7 @@ public class AdaptiveLearningService {
 
     public LearningSessionDTO interrupt(String id, InterruptRequest r) {
         var s = edit(id, r.expectedStateVersion());
-        requireState(s, PLAYING, PAUSED, SUPPLEMENTING, ASSESSING, RESUMING);
+        requireState(s, PLAYING, PAUSED, ANSWERING, SUPPLEMENTING, ASSESSING, RESUMING, COMPLETED);
         transition(s, ANSWERING);
         if (s.getResumeAnchorJson() == null) {
             var b = bookmark(s, segments(s), r.bookmark(), null);
@@ -303,9 +313,11 @@ public class AdaptiveLearningService {
             s.setResumeBridgeText(engine.buildResumeBridge(b.knowledgePoint(), b, seg.title(), level, skipped));
         } else {
             var code = block(s, b.blockId()).codePayload();
+            var previousExtra = supplement(s);
             var extra = engine.buildSupplement(level, s.getSupplementRound() + 1, s.getMaxSupplementRounds(),
                     s.getCourseTitle(), b.knowledgePoint(), code == null ? null : code.sourceCode(),
-                    last == null ? r.studentFeedback() : last.question(), last == null ? null : last.answer());
+                    last == null ? r.studentFeedback() : last.question(), last == null ? null : last.answer(),
+                    seg.spokenText(), previousExtra == null ? null : previousExtra.explanationMarkdown());
             s.setActiveSupplementJson(json.writeValueAsString(extra));
             score(m, level == PARTIAL && !extra.guardReached() ? IN_PROGRESS : NEEDS_REVIEW,
                     level == PARTIAL ? 60 : 25);

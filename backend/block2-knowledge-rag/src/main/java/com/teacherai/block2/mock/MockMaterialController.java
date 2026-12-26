@@ -91,6 +91,15 @@ public class MockMaterialController {
             @PathVariable String materialId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
+        for (CopyOnWriteArrayList<MaterialSummaryDTO> list : materialsByProject.values()) {
+            for (MaterialSummaryDTO item : list) {
+                if (item.materialId().equals(materialId)) {
+                    projectOwnershipChecker.requireOwnedProject(item.projectId());
+                    List<EvidenceChunkDTO> chunks = MockKnowledgeRetrievalService.DEFAULT_CHUNKS;
+                    return ApiResponse.ok(new PageResult<>(chunks, chunks.size(), page, size));
+                }
+            }
+        }
         List<EvidenceChunkDTO> chunks = MockKnowledgeRetrievalService.DEFAULT_CHUNKS;
         return ApiResponse.ok(new PageResult<>(chunks, chunks.size(), page, size));
     }

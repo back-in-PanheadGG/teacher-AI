@@ -222,3 +222,51 @@
   .lesson-view :is(.md-code, .md-code-header, pre, code) { color: #000 !important; background: #fff !important; }
   .lesson-view pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
+
+/* --- KaTeX Math, Markdown Tables & Account Switcher --- */
+.md-table-wrap {
+  margin: 12px 0;
+  overflow-x: auto;
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+.md-table th,
+.md-table td {
+  border: 1px solid var(--border-subtle);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.md-table th {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.md-math-block {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 8px 0;
+  padding: 6px 8px;
+}
+.md-math-inline {
+  display: inline-block;
+  vertical-align: baseline;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.teacher-switch-btn {
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  padding: 2px 6px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 12px;
+}
+.teacher-switch-btn:hover {
+  background: var(--accent-soft);
+}

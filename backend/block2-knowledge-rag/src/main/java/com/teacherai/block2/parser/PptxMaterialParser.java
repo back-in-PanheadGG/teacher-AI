@@ -3,6 +3,7 @@ package com.teacherai.block2.parser;
 import com.teacherai.block2.config.ConditionalOnRealKnowledgeRag;
 import org.apache.poi.sl.usermodel.Placeholder;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
+import org.apache.poi.xslf.usermodel.XSLFGroupShape;
 import org.apache.poi.xslf.usermodel.XSLFNotes;
 import org.apache.poi.xslf.usermodel.XSLFShape;
 import org.apache.poi.xslf.usermodel.XSLFSlide;
@@ -126,7 +127,9 @@ public class PptxMaterialParser implements MaterialParser {
             if (shape == skip) {
                 continue;
             }
-            if (shape instanceof XSLFTable table) {
+            if (shape instanceof XSLFGroupShape group) {
+                appendShapeText(group.getShapes(), sb, skip);
+            } else if (shape instanceof XSLFTable table) {
                 for (XSLFTableRow row : table.getRows()) {
                     String rowText = TextNormalizer.joinTableRow(
                             row.getCells().stream().map(XSLFTableCell::getText).toList());

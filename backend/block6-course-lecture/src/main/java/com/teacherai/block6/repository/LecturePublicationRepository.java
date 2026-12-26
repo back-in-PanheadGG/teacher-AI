@@ -17,6 +17,8 @@ public interface LecturePublicationRepository extends JpaRepository<LecturePubli
 
     List<LecturePublicationEntity> findByVersionIdAndStatus(String versionId, String status);
 
+    boolean existsByActiveScriptId(String activeScriptId);
+
     Optional<LecturePublicationEntity> findFirstByProjectIdAndVersionIdAndStatus(
             String projectId, String versionId, String status);
 }

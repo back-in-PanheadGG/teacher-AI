@@ -36,6 +36,16 @@ public class ModelLogService {
         return entities.stream().map(ModelLogDTO::from).toList();
     }
 
+    public List<ModelLogDTO> listRecentLogsForProjects(List<String> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return List.of();
+        }
+        return repository.findTop50ByProjectIdInOrderByCreatedAtDesc(projectIds)
+                .stream()
+                .map(ModelLogDTO::from)
+                .toList();
+    }
+
     private void saveLog(String projectId, String scene, String modelName, long latencyMs, int promptTokens, String status, String errorMsg) {
         try {
             SysModelLogEntity entity = new SysModelLogEntity();

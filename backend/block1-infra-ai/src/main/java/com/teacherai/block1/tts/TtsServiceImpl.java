@@ -3,6 +3,7 @@ package com.teacherai.block1.tts;
 import com.teacherai.block1.system.InfraProperties;
 import com.teacherai.contract.common.BusinessException;
 import com.teacherai.contract.common.ErrorCode;
+import com.teacherai.contract.common.SpeechTextNormalizer;
 import com.teacherai.contract.tts.TtsCapabilityDTO;
 import com.teacherai.contract.tts.TtsProvider;
 import com.teacherai.contract.tts.TtsRequest;
@@ -24,18 +25,23 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 @Service
 public class TtsServiceImpl implements TtsService {
     private static final Logger log = LoggerFactory.getLogger(TtsServiceImpl.class);
     private static final Pattern CACHE_FILE = Pattern.compile("[0-9a-f]{64}\\.(mp3|wav)");
+    private static final long FAILURE_WINDOW_MS = 60_000L;
     private static final String FALLBACK =
             "服务端 TTS 未配置（可通过 TTS_API_KEY 或 AZURE_TTS_KEY 启用），当前已降级使用浏览器原生语音合成";
 
     private final TtsProperties properties;
     private final InfraProperties infra;
     private final List<TtsProvider> providers;
+    private final AtomicReference<String> lastFailureReason = new AtomicReference<>();
+    private final AtomicLong lastFailureAtMs = new AtomicLong(0L);
 
     public TtsServiceImpl(TtsProperties properties, InfraProperties infra, List<TtsProvider> providers) {
         this.properties = properties;
@@ -55,8 +61,20 @@ public class TtsServiceImpl implements TtsService {
 
     @Override
     public TtsCapabilityDTO getCapability() {
-        return selected().map(TtsProvider::capability).orElseGet(() ->
-                new TtsCapabilityDTO(false, "browser-fallback", properties.getVoice(), List.of(), true, FALLBACK));
+        return selected().map(provider -> {
+            TtsCapabilityDTO base = provider.capability();
+            long failedAt = lastFailureAtMs.get();
+            String reason = lastFailureReason.get();
+            if (reason != null && System.currentTimeMillis() - failedAt <= FAILURE_WINDOW_MS) {
+                return new TtsCapabilityDTO(base.configured(), base.provider(), base.defaultVoice(),
+                        base.availableVoices(), base.browserFallbackSupported(),
+                        "云端语音合成最近调用异常，已建议降级浏览器语音：" + reason,
+                        false, true, reason);
+            }
+            return base;
+        }).orElseGet(() ->
+                new TtsCapabilityDTO(false, "browser-fallback", properties.getVoice(), List.of(), true, FALLBACK,
+                        false, true, FALLBACK));
     }
 
     @Override
@@ -75,22 +93,40 @@ public class TtsServiceImpl implements TtsService {
         }
         TtsProvider provider = selected().orElseThrow(() -> new BusinessException(ErrorCode.TTS_UNAVAILABLE, FALLBACK));
         String id = provider.providerId();
-        String voice = request.normalizedVoice(properties.getVoice());
+        String spokenText = SpeechTextNormalizer.toSpokenChinese(request.text());
+        if (spokenText.isBlank()) {
+            spokenText = request.text().strip();
+        }
+        String defaultVoice = "openai-compatible".equals(id)
+                ? OpenAiCompatibleTtsProvider.resolveDefaultVoice(properties)
+                : properties.getVoice();
+        String voice = request.normalizedVoice(defaultVoice);
         String format = id.equals("azure") ? "mp3" : TtsAudio.format(request, properties);
-        var normalized = new TtsRequest(request.text().strip(), voice, request.normalizedSpeed(), format);
+        var normalized = new TtsRequest(spokenText, voice, request.normalizedSpeed(), format);
         String key = cacheKey(id, normalized);
         Path file = Path.of(infra.getStorageRoot()).resolve(properties.getCacheSubdir()).resolve(key + "." + format);
         if (properties.getMaxCacheFiles() > 0 && Files.isRegularFile(file)) {
             try {
                 byte[] bytes = Files.readAllBytes(file);
                 if (TtsAudio.valid(bytes, format)) {
+                    clearFailure();
                     return TtsAudio.result(bytes, id, normalized, voice, format, key, true);
                 }
             } catch (IOException ex) {
                 log.warn("Unable to read TTS cache {}", key, ex);
             }
         }
-        byte[] bytes = provider.synthesize(normalized).audioBytes();
+        byte[] bytes;
+        try {
+            bytes = provider.synthesize(normalized).audioBytes();
+            clearFailure();
+        } catch (BusinessException ex) {
+            recordFailure(ex.getMessage());
+            throw ex;
+        } catch (RuntimeException ex) {
+            recordFailure("语音合成服务调用失败");
+            throw ex;
+        }
         var result = TtsAudio.result(bytes, id, normalized, voice, format, key, false);
         if (properties.getMaxCacheFiles() > 0) {
             try {
@@ -100,6 +136,16 @@ public class TtsServiceImpl implements TtsService {
             }
         }
         return result;
+    }
+
+    private void recordFailure(String reason) {
+        lastFailureReason.set(reason == null || reason.isBlank() ? "语音合成上游服务暂不可用" : reason);
+        lastFailureAtMs.set(System.currentTimeMillis());
+    }
+
+    private void clearFailure() {
+        lastFailureReason.set(null);
+        lastFailureAtMs.set(0L);
     }
 
     private static String cacheKey(String provider, TtsRequest request) {

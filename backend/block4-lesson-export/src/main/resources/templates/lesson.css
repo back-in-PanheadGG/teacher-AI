@@ -348,6 +348,77 @@ h1, h2, h3, h4, h5, h6 {
     font-style: italic;
 }
 
+/* ----------------------------- math & tables ----------------------------- */
+.math-inline {
+    display: inline-flex;
+    align-items: center;
+    font-family: "Cambria Math", "STIX Two Math", Georgia, serif;
+    font-size: 1.03em;
+    padding: 0 2px;
+}
+
+.math-block {
+    margin: 14px 0;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: var(--paper-alt);
+    border: 1px solid var(--line);
+    text-align: center;
+    font-family: "Cambria Math", "STIX Two Math", Georgia, serif;
+    font-size: 1.12em;
+    overflow-x: auto;
+}
+
+.math-frac {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    vertical-align: middle;
+    margin: 0 3px;
+    line-height: 1.1;
+}
+
+.math-num {
+    border-bottom: 1.5px solid currentColor;
+    padding: 0 3px 1px;
+    font-size: 0.9em;
+}
+
+.math-den {
+    padding: 1px 3px 0;
+    font-size: 0.9em;
+}
+
+.math-radicand {
+    border-top: 1px solid currentColor;
+    padding: 0 2px;
+}
+
+.md-table-wrap {
+    margin: 16px 0;
+    overflow-x: auto;
+}
+
+.md-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.92rem;
+}
+
+.md-table th,
+.md-table td {
+    border: 1px solid var(--line);
+    padding: 8px 12px;
+    text-align: left;
+    vertical-align: top;
+}
+
+.md-table th {
+    background: var(--paper-alt);
+    color: var(--forest);
+    font-weight: 700;
+}
+
 /* ------------------------------- citations ------------------------------- */
 .citations {
     display: flex;

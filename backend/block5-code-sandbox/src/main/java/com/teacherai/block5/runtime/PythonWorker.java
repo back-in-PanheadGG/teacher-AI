@@ -118,9 +118,11 @@ public final class PythonWorker implements AutoCloseable {
         try {
             return task.get(4, TimeUnit.SECONDS);
         } catch (TimeoutException timeout) {
+            task.cancel(true);
             close();
             return new Reply("TIMEOUT", null, Map.of(), "", "执行超过 4 秒，请检查循环或计算规模", "EXECUTION_TIMEOUT");
         } catch (Exception failure) {
+            task.cancel(true);
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             close();
             return new Reply("ERROR", null, Map.of(), "", "解释器异常退出，请检查代码和内存占用", "WORKER_CRASHED");
@@ -129,11 +131,23 @@ public final class PythonWorker implements AutoCloseable {
 
     @Override
     public void close() {
+        try {
+            child.descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (RuntimeException ignored) {
+        }
         child.destroyForcibly();
         try {
-            child.waitFor(500, TimeUnit.MILLISECONDS);
+            child.waitFor(1000, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+        }
+        try {
+            writer.close();
+        } catch (IOException ignored) {
+        }
+        try {
+            reader.close();
+        } catch (IOException ignored) {
         }
     }
 }

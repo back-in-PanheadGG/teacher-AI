@@ -30,10 +30,44 @@ public class AudioTranscribeService {
 
     private final ModelAdapterClient modelAdapterClient;
     private final InfraProperties infraProperties;
+    private final AiProperties aiProperties;
 
-    public AudioTranscribeService(ModelAdapterClient modelAdapterClient, InfraProperties infraProperties) {
+    public AudioTranscribeService(ModelAdapterClient modelAdapterClient,
+                                  InfraProperties infraProperties,
+                                  AiProperties aiProperties) {
         this.modelAdapterClient = modelAdapterClient;
         this.infraProperties = infraProperties;
+        this.aiProperties = aiProperties;
+    }
+
+    public AsrCapabilityDTO getCapability() {
+        AsrConfigResolver.ResolvedAsrConfig resolved = AsrConfigResolver.resolve(aiProperties);
+        return new AsrCapabilityDTO(
+                resolved.configured(),
+                resolved.available(),
+                resolved.provider(),
+                resolved.model(),
+                resolved.statusMessage(),
+                resolved.state()
+        );
+    }
+
+    public record AsrCapabilityDTO(
+            boolean configured,
+            boolean available,
+            String provider,
+            String model,
+            String statusMessage,
+            String state
+    ) {
+        public AsrCapabilityDTO(boolean configured,
+                                boolean available,
+                                String provider,
+                                String model,
+                                String statusMessage) {
+            this(configured, available, provider, model, statusMessage,
+                    configured && available ? "configured" : ("disabled".equals(provider) ? "disabled" : "unconfigured"));
+        }
     }
 
     public TranscriptResultDTO transcribeUploadedAudio(MultipartFile audioFile) {

@@ -1,33 +1,79 @@
-import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
-import { ttsApi } from '../api/studentApi'
-import { normalizePlaybackRate, resolveSegmentAndSentence } from '../kernel/narrationEngine'
+import { computed, getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
+import { ttsApi } from '../api/studentApi.js'
+import { normalizePlaybackRate, PLAYER_STATES, resolveSegmentAndSentence } from '../kernel/narrationEngine.js'
+import { toSpeechText } from '../../utils/markdown.js'
 
 function request(text, capability) {
   return { text, voice: capability?.defaultVoice, speed: 1, format: 'mp3' }
 }
 
 function timeline(segment) {
-  const sentences = segment.sentences?.length ? segment.sentences : [{ text: segment.spokenText }]
+  const sentences = segment.sentences?.length
+    ? segment.sentences
+    : [{ text: segment.spokenText, speechText: segment.speechText }]
   let total = 0
-  const entries = sentences.map(({ text = '', estimatedDurationMs }) => {
+  const entries = sentences.map(({ text = '', speechText = '', estimatedDurationMs }) => {
     const start = total
     total += estimatedDurationMs > 0 ? estimatedDurationMs : Math.max(800, text.length * 240)
-    return { text, start, end: total }
+    const readable = speechText?.trim() || toSpeechText(text) || text
+    return { text, speechText: readable, start, end: total }
   })
   return { entries, total }
 }
 
-export function useNarrationPlayer() {
+async function resolveBrowserChineseVoice(signal, waitMs = 450) {
+  const synth = globalThis.speechSynthesis
+  if (!synth || !globalThis.SpeechSynthesisUtterance) return { supported: false, voice: null }
+  const pick = () => {
+    const voices = synth.getVoices?.() || []
+    return voices.find(v => /^zh[-_]CN$/i.test(v.lang)) || voices.find(v => /^zh/i.test(v.lang)) || null
+  }
+  let voice = pick()
+  if (voice || signal?.aborted) return { supported: true, voice }
+  // Chrome/Edge cold-load asynchronously populates getVoices() via voiceschanged
+  await new Promise(resolve => {
+    let settled = false
+    let timer
+    const done = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      synth.removeEventListener?.('voiceschanged', done)
+      signal?.removeEventListener?.('abort', done)
+      resolve()
+    }
+    synth.addEventListener?.('voiceschanged', done, { once: true })
+    signal?.addEventListener?.('abort', done, { once: true })
+    timer = setTimeout(done, waitMs)
+  })
+  if (signal?.aborted) return { supported: true, voice: null }
+  voice = pick()
+  return { supported: true, voice }
+}
+
+export function useNarrationPlayer(options = {}) {
+  const startTimeoutMs = options.startTimeoutMs ?? 5000
+  const voiceLoadWaitMs = options.voiceLoadWaitMs ?? 450
+  const audioLoadTimeoutMs = options.audioLoadTimeoutMs ?? 15000
+  const ttsClient = options.ttsApi ?? ttsApi
+
   const ttsCapability = shallowRef(null)
   const ttsMode = ref('browser-fallback')
   const ttsNotice = ref('')
   const playbackEpoch = ref(0)
-  const playing = ref(false)
+  const playerState = ref(PLAYER_STATES.IDLE)
+  const sourceKind = ref('none') // 'none' | 'lecture' | 'qa'
+  // 仅在收到真实语音/媒体启动事件（onstart / playing）后 playing 才为 true
+  const playing = computed(() => playerState.value === PLAYER_STATES.SPEAKING)
+  const preparing = computed(() => playerState.value === PLAYER_STATES.PREPARING)
+  const active = computed(() =>
+    playerState.value === PLAYER_STATES.PREPARING || playerState.value === PLAYER_STATES.SPEAKING)
   const subtitle = ref('')
   const cache = new Map()
   let controller
   let cancelOutput
   let script
+  let instanceCounter = 0
 
   function cancelSpeech() {
     try {
@@ -37,16 +83,30 @@ export function useNarrationPlayer() {
     }
   }
 
-  function stop() {
+  function haltInternal(nextState = PLAYER_STATES.IDLE) {
     playbackEpoch.value++
     controller?.abort()
-    cancelOutput?.()
+    controller = null
+    const cancel = cancelOutput
+    cancelOutput = null
+    cancel?.()
     cancelSpeech()
-    playing.value = false
+    sourceKind.value = 'none'
+    playerState.value = nextState
+  }
+
+  function stop() {
+    haltInternal(PLAYER_STATES.IDLE)
+  }
+
+  function pause() {
+    const keepTerminal = playerState.value === PLAYER_STATES.BLOCKED
+      || playerState.value === PLAYER_STATES.UNAVAILABLE
+    haltInternal(keepTerminal ? playerState.value : PLAYER_STATES.PAUSED)
   }
 
   function clear() {
-    stop()
+    haltInternal(PLAYER_STATES.IDLE)
     cache.clear()
     script = null
     ttsCapability.value = null
@@ -58,7 +118,14 @@ export function useNarrationPlayer() {
 
   function fallback(reason) {
     ttsMode.value = 'browser-fallback'
-    ttsNotice.value = reason + '，已切换到浏览器中文朗读'
+    ttsNotice.value = `${reason}，已切换为浏览器本地语音合成（仅在收到浏览器朗读启动事件后进入讲授中）`
+  }
+
+  function markUnavailable(reason, mode = 'unavailable') {
+    ttsMode.value = mode
+    ttsNotice.value = reason
+    sourceKind.value = 'none'
+    playerState.value = mode === 'blocked' ? PLAYER_STATES.BLOCKED : PLAYER_STATES.UNAVAILABLE
   }
 
   async function configure(nextScript, capability) {
@@ -66,19 +133,25 @@ export function useNarrationPlayer() {
     script = nextScript
     controller = new AbortController()
     const { signal } = controller
-    const status = capability ?? await ttsApi.status(signal).catch(() => null)
+    const status = capability ?? await ttsClient.status(signal).catch(() => null)
     if (signal.aborted) return
     ttsCapability.value = status
-    if (status?.configured === true) ttsMode.value = 'server'
-    else fallback(status?.statusMessage || '服务端语音不可用')
+    if (status?.configured === true && status?.available !== false) {
+      ttsMode.value = 'server'
+      ttsNotice.value = ''
+    } else {
+      const reason = status?.degradedReason || status?.statusMessage || '云端语音服务未配置或暂不可用'
+      const hasWebSpeech = !!(globalThis.speechSynthesis && globalThis.SpeechSynthesisUtterance)
+      if (hasWebSpeech) fallback(reason)
+      else markUnavailable(`${reason}，且当前浏览器不支持本地语音合成，请直接阅读文字课件并手动切换章节`)
+    }
   }
 
-  // Only cache Blobs. Each active audio element owns exactly one short-lived URL.
   function fetchAudio(req, signal) {
     let item = cache.get(req.text)
     if (!item || (item.signal.aborted && !item.ready)) {
       item = { signal }
-      item.promise = ttsApi.synthesize(req, signal).then(result => {
+      item.promise = ttsClient.synthesize(req, signal).then(result => {
         item.ready = !signal.aborted
         return result
       }).catch(error => {
@@ -94,30 +167,50 @@ export function useNarrationPlayer() {
   function prefetch(index, signal) {
     const requests = script.segments.slice(index + 1, index + 3)
       .filter(segment => {
-        const item = cache.get(segment.spokenText)
-        return segment.spokenText && (!item || (!item.ready && item.signal.aborted))
+        const spoken = segment.speechText || toSpeechText(segment.spokenText)
+        const item = cache.get(spoken)
+        return spoken && (!item || (!item.ready && item.signal.aborted))
       })
-      .map(segment => request(segment.spokenText, ttsCapability.value))
+      .map(segment => request(segment.speechText || toSpeechText(segment.spokenText), ttsCapability.value))
     if (!requests.length) return
-    ttsApi.preload(requests, signal).catch(() => {})
+    ttsClient.preload(requests, signal).catch(() => {})
     for (const req of requests) fetchAudio(req, signal).catch(() => {})
   }
 
-  function output(start) {
+  function output(epoch, signal, start) {
     return new Promise((resolve, reject) => {
       let cleanup
       let settled = false
-      function finish(error) {
+      const instanceId = ++instanceCounter
+
+      const isActiveInstance = () => !settled && !signal.aborted && epoch === playbackEpoch.value
+
+      function finish(error, { cancelled = false } = {}) {
         if (settled) return
         settled = true
-        cancelOutput = null
+        if (cancelOutput === cancelSelf) cancelOutput = null
         cleanup?.()
-        if (error) reject(error)
-        else resolve()
+        if (cancelled) {
+          resolve({ completed: false, cancelled: true, instanceId })
+        } else if (error) {
+          reject(error)
+        } else {
+          resolve({ completed: true, cancelled: false, instanceId })
+        }
       }
-      cancelOutput = () => finish()
+
+      function cancelSelf() {
+        finish(null, { cancelled: true })
+      }
+
+      if (signal.aborted || epoch !== playbackEpoch.value) {
+        finish(null, { cancelled: true })
+        return
+      }
+
+      cancelOutput = cancelSelf
       try {
-        cleanup = start(finish)
+        cleanup = start(finish, isActiveInstance, instanceId)
         if (settled) cleanup?.()
       } catch (error) {
         finish(error)
@@ -125,73 +218,166 @@ export function useNarrationPlayer() {
     })
   }
 
-  function audioOutput(result, offset, rate, report, signal) {
-    return output(finish => {
+  function audioOutput(result, offset, rate, report, epoch, signal) {
+    return output(epoch, signal, (finish, isActive) => {
       const audio = new Audio()
       const url = URL.createObjectURL(result.blob)
+      let hasStarted = false
+      let timer
+
       const duration = () => Number.isFinite(audio.duration) && audio.duration > 0
         ? audio.duration * 1000 : result.durationMs
-      audio.onended = () => finish()
-      audio.onerror = () => finish(new Error('语音解码失败'))
+
+      function resetTimeout(ms = audioLoadTimeoutMs) {
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          if (!isActive()) return
+          const err = new Error('语音音频加载或播放超时')
+          err.code = 'AUDIO_TIMEOUT'
+          finish(err)
+        }, ms)
+      }
+
+      audio.onplaying = () => {
+        if (!isActive()) return
+        hasStarted = true
+        playerState.value = PLAYER_STATES.SPEAKING
+        resetTimeout()
+      }
+      audio.onended = () => {
+        if (!isActive()) return
+        if (!hasStarted) {
+          const err = new Error('语音音频未触发真实播放即结束')
+          err.code = 'AUDIO_END_WITHOUT_START'
+          finish(err)
+          return
+        }
+        finish()
+      }
+      audio.onerror = () => {
+        if (!isActive()) return
+        const err = new Error('语音音频解码或播放失败')
+        err.code = 'AUDIO_ERROR'
+        finish(err)
+      }
       audio.onloadedmetadata = async () => {
-        if (signal.aborted) return
+        if (!isActive()) return
         try {
           audio.playbackRate = rate
-          if (offset) audio.currentTime = offset / 1000
+          if (offset > 0) {
+            const maxSeekSec = Number.isFinite(audio.duration) && audio.duration > 0.3
+              ? Math.max(0, audio.duration - 0.25)
+              : offset / 1000
+            audio.currentTime = Math.min(offset / 1000, maxSeekSec)
+          }
           await audio.play()
         } catch (error) {
+          if (!isActive()) return
           finish(error)
         }
       }
-      // Detect stalled transfers without limiting the length of a healthy recording.
-      let timer
-      function resetTimeout() {
-        clearTimeout(timer)
-        timer = setTimeout(() => finish(new Error('音频加载超时')), 15000)
-      }
-      resetTimeout()
       audio.ontimeupdate = () => {
-        if (signal.aborted) return
+        if (!isActive()) return
+        if (audio.currentTime > 0 && !audio.paused && !hasStarted) {
+          hasStarted = true
+          playerState.value = PLAYER_STATES.SPEAKING
+        }
         resetTimeout()
         report(audio.currentTime * 1000, duration())
       }
+
+      resetTimeout()
       try {
         audio.src = url
         audio.preload = 'auto'
       } catch (error) {
         finish(error)
       }
+
       return () => {
         clearTimeout(timer)
-        audio.onended = audio.onerror = audio.onloadedmetadata = audio.ontimeupdate = null
-        audio.pause()
-        audio.removeAttribute('src')
+        audio.onplaying = audio.onended = audio.onerror = audio.onloadedmetadata = audio.ontimeupdate = null
+        try {
+          audio.pause()
+          audio.removeAttribute('src')
+        } catch {
+          // ignore cleanup failure
+        }
         URL.revokeObjectURL(url)
       }
     })
   }
 
-  function browserSentence(text, rate, duration, voice, onBoundary) {
-    return output(finish => {
-      const utterance = new SpeechSynthesisUtterance(text)
+  function browserSentence(text, rate, duration, voice, onBoundary, epoch, signal) {
+    return output(epoch, signal, (finish, isActive) => {
+      const UtteranceCtor = globalThis.SpeechSynthesisUtterance
+      const synth = globalThis.speechSynthesis
+      const utterance = new UtteranceCtor(text)
       utterance.lang = 'zh-CN'
-      utterance.voice = voice
+      if (voice) utterance.voice = voice
       utterance.rate = rate
-      utterance.onboundary = event => onBoundary(event.charIndex)
-      utterance.onend = () => finish()
-      utterance.onerror = () => finish(new Error('浏览器朗读失败'))
+
+      let hasStarted = false
       let timer
-      const arm = ms => {
+
+      const arm = (ms, message, code) => {
         clearTimeout(timer)
-        timer = setTimeout(() => finish(new Error('浏览器朗读超时')), ms)
+        timer = setTimeout(() => {
+          if (!isActive()) return
+          cancelSpeech()
+          const err = new Error(message)
+          err.code = code
+          finish(err)
+        }, ms)
       }
-      utterance.onstart = () => arm(duration * 3 / rate + 3000)
-      arm(4000)
+
+      utterance.onstart = () => {
+        if (!isActive()) return
+        hasStarted = true
+        playerState.value = PLAYER_STATES.SPEAKING
+        // 仅作为卡死故障检测超时，绝不用于伪造正常播完
+        arm(Math.max(8000, duration * 3 / rate + 4000), '浏览器语音播报中途超时未响应', 'SPEECH_STALL_TIMEOUT')
+      }
+
+      utterance.onboundary = event => {
+        if (!isActive() || !hasStarted) return
+        onBoundary(event?.charIndex)
+      }
+
+      utterance.onend = () => {
+        if (!isActive()) return
+        if (!hasStarted) {
+          const err = new Error('浏览器语音未触发启动事件即结束，当前环境可能无可用语音引擎')
+          err.code = 'SPEECH_END_WITHOUT_START'
+          finish(err)
+          return
+        }
+        finish()
+      }
+
+      utterance.onerror = event => {
+        if (!isActive()) return
+        const code = event?.error
+        if (code === 'not-allowed') {
+          const err = new Error('浏览器拦截了自动朗读，请点击「播放」按钮开启语音讲授')
+          err.name = 'NotAllowedError'
+          err.code = 'SPEECH_NOT_ALLOWED'
+          finish(err)
+          return
+        }
+        const err = new Error(code ? `浏览器语音合成异常（${code}）` : '浏览器语音合成播放失败')
+        err.code = code === 'canceled' || code === 'interrupted' ? 'SPEECH_CANCELED' : 'SPEECH_ERROR'
+        finish(err)
+      }
+
+      // 初始化等待超时：若未收到 onstart，必须判为故障并停止，绝不推进进度
+      arm(startTimeoutMs, '浏览器语音初始化超时未收到启动事件', 'SPEECH_START_TIMEOUT')
       try {
-        speechSynthesis.speak(utterance)
+        synth.speak(utterance)
       } catch (error) {
         finish(error)
       }
+
       return () => {
         clearTimeout(timer)
         utterance.onend = utterance.onerror = utterance.onstart = utterance.onboundary = null
@@ -199,99 +385,139 @@ export function useNarrationPlayer() {
     })
   }
 
-  async function run(segment, index, sentenceIndex, offset, rate, onProgress) {
-    stop()
+  async function run(segment, index, sentenceIndex, offset, rate, onProgress, kind = 'lecture') {
+    haltInternal(PLAYER_STATES.PREPARING)
+    const myEpoch = playbackEpoch.value
     controller = new AbortController()
     const { signal } = controller
+    sourceKind.value = kind
     const { entries, total } = timeline(segment)
     rate = normalizePlaybackRate(rate)
-    playing.value = true
+
+    const isStillCurrent = () => !signal.aborted && myEpoch === playbackEpoch.value
+
     function report(sentence, ms) {
-      if (signal.aborted) return
+      if (!isStillCurrent()) return
       subtitle.value = entries[sentence].text
       onProgress?.(sentence, Math.floor(ms))
     }
+
     offset ||= entries[sentenceIndex].start
-    report(sentenceIndex, offset)
+    subtitle.value = entries[sentenceIndex]?.text || ''
+    const serverSpeechText = segment.speechText || toSpeechText(segment.spokenText)
+
     try {
-      if (ttsCapability.value?.configured === true && segment.spokenText) {
+      if (ttsCapability.value?.configured === true && ttsCapability.value?.available !== false && serverSpeechText) {
         ttsMode.value = 'server'
         ttsNotice.value = ''
         try {
-          const pending = fetchAudio(request(segment.spokenText, ttsCapability.value), signal)
+          const pending = fetchAudio(request(serverSpeechText, ttsCapability.value), signal)
           if (index >= 0) prefetch(index, signal)
           const result = await pending
-          if (signal.aborted) return false
-          await audioOutput(result, offset, rate, (ms, duration) => {
+          if (!isStillCurrent()) return false
+          const outcome = await audioOutput(result, offset, rate, (ms, duration) => {
             offset = ms
             const position = ms * total / (duration || total)
             sentenceIndex = Math.max(0, entries.findLastIndex(entry => entry.start <= position))
             report(sentenceIndex, ms)
-          }, signal)
-          return !signal.aborted
-        } catch {
-          if (signal.aborted) return false
-          fallback('本段服务端语音合成或播放失败')
-        }
-      } else fallback(ttsCapability.value?.statusMessage || '服务端语音不可用')
-
-      let voice
-      try {
-        const voices = globalThis.speechSynthesis?.getVoices() || []
-        voice = voices.find(v => /^zh[-_]CN$/i.test(v.lang)) || voices.find(v => /^zh/i.test(v.lang))
-      } catch {
-        // Speech services may be disabled by the host browser.
-      }
-      for (let i = sentenceIndex; i < entries.length && !signal.aborted; i++) {
-        const { text, start, end } = entries[i]
-        const from = i === sentenceIndex ? Math.max(start, Math.min(offset, end - 1)) : start
-        report(i, from)
-        if (voice) {
-          try {
-            // Web Speech exposes character positions, not seekable audio.
-            const length = Math.max(1, text.length)
-            let skip = Math.floor((from - start) * length / (end - start))
-            if (skip && /[\uDC00-\uDFFF]/.test(text[skip])) skip--
-            await browserSentence(text.slice(skip), rate, end - from, voice, charIndex => {
-              if (!Number.isInteger(charIndex)) return
-              report(i, start + Math.ceil((skip + charIndex) * (end - start) / length))
-            })
-            continue
-          } catch {
-            if (signal.aborted) return false
-            cancelSpeech()
-            voice = null
+          }, myEpoch, signal)
+          if (!isStillCurrent() || !outcome?.completed) return false
+          playerState.value = PLAYER_STATES.FINISHED
+          sourceKind.value = 'none'
+          return true
+        } catch (err) {
+          if (!isStillCurrent()) return false
+          if (err?.name === 'NotAllowedError') {
+            markUnavailable('浏览器限制了自动播放，请点击「播放」按钮继续语音讲授', 'blocked')
+            return false
           }
+          fallback('本段云端语音合成失败')
+          // 降级到浏览器朗读前恢复为 PREPARING（尚未真正启动浏览器朗读）
+          playerState.value = PLAYER_STATES.PREPARING
         }
-        if (ttsMode.value !== 'subtitle-timer') {
-          ttsMode.value = 'subtitle-timer'
-          ttsNotice.value = ttsNotice.value.split('，已切换')[0] + '，浏览器中文语音不可用，已切换到定时字幕'
-        }
-        await output(finish => {
-          const began = Date.now()
-          const tick = setInterval(() => report(i, Math.min(end, from + (Date.now() - began) * rate)), 250)
-          const timer = setTimeout(finish, (end - from) / rate)
-          return () => { clearInterval(tick); clearTimeout(timer) }
-        })
+      } else {
+        fallback(ttsCapability.value?.degradedReason || ttsCapability.value?.statusMessage || '云端语音服务未配置')
       }
-      return !signal.aborted
+
+      const { supported, voice } = await resolveBrowserChineseVoice(signal, voiceLoadWaitMs)
+      if (!isStillCurrent()) return false
+      if (!supported) {
+        markUnavailable('云端语音不可用，且当前浏览器不支持本地语音合成，无法播报音频；请直接阅读课件文字或手动切换章节')
+        return false
+      }
+
+      for (let i = sentenceIndex; i < entries.length; i++) {
+        if (!isStillCurrent()) return false
+        const { speechText, start, end } = entries[i]
+        const from = i === sentenceIndex ? Math.max(start, Math.min(offset, end - 1)) : start
+        subtitle.value = entries[i].text
+        // 每一句语音启动前都必须重新回到 PREPARING，绝不沿用上一句的 SPEAKING 状态
+        playerState.value = PLAYER_STATES.PREPARING
+        try {
+          const length = Math.max(1, speechText.length)
+          let skip = Math.floor((from - start) * length / (end - start))
+          if (skip && /[\uDC00-\uDFFF]/.test(speechText[skip])) skip--
+          const outcome = await browserSentence(
+            speechText.slice(skip) || speechText,
+            rate,
+            end - from,
+            voice,
+            charIndex => {
+              if (!Number.isInteger(charIndex) || !isStillCurrent()) return
+              report(i, start + Math.ceil((skip + charIndex) * (end - start) / length))
+            },
+            myEpoch,
+            signal,
+          )
+          if (!isStillCurrent() || !outcome?.completed) return false
+          if (i + 1 < entries.length) {
+            report(i + 1, entries[i + 1].start)
+          } else {
+            report(i, end)
+          }
+        } catch (err) {
+          if (!isStillCurrent()) return false
+          cancelSpeech()
+          if (err?.name === 'NotAllowedError') {
+            markUnavailable('浏览器限制了自动播放，请点击「播放」按钮开启语音讲授', 'blocked')
+          } else {
+            markUnavailable(
+              err?.message
+                ? `${err.message}，已停止语音播放；请检查系统语音或直接阅读文字课件并手动切换章节`
+                : '浏览器语音合成暂不可用（无可用语音引擎或播放失败），已暂停讲授，请检查系统语音或阅读文字课件',
+            )
+          }
+          return false
+        }
+      }
+
+      if (!isStillCurrent()) return false
+      playerState.value = PLAYER_STATES.FINISHED
+      sourceKind.value = 'none'
+      return true
     } finally {
-      if (!signal.aborted) playing.value = false
+      if (myEpoch === playbackEpoch.value && playerState.value === PLAYER_STATES.PREPARING) {
+        playerState.value = PLAYER_STATES.IDLE
+        sourceKind.value = 'none'
+      }
     }
   }
 
   function playSegment(bookmark, onProgress) {
     const pos = resolveSegmentAndSentence(script, bookmark.segmentIndex, bookmark.sentenceIndex)
     if (!pos.segment) return Promise.resolve(false)
-    return run(pos.segment, pos.segmentIndex, pos.sentenceIndex, bookmark.offsetMs, bookmark.playbackRate, onProgress)
+    return run(pos.segment, pos.segmentIndex, pos.sentenceIndex, bookmark.offsetMs, bookmark.playbackRate, onProgress, 'lecture')
   }
 
   function speakOneShot(text, rate = 1) {
-    return text?.trim() ? run({ spokenText: text }, -1, 0, 0, rate) : Promise.resolve(true)
+    const spoken = toSpeechText(text)
+    if (!spoken) return Promise.resolve(false)
+    return run({ spokenText: text, speechText: spoken }, -1, 0, 0, rate, undefined, 'qa')
   }
 
   return {
-    ttsCapability, ttsMode, ttsNotice, playbackEpoch, playing, subtitle,
-    configure, playSegment, speakOneShot, stop, pause: stop, interrupt: stop, clear,
+    ttsCapability, ttsMode, ttsNotice, playbackEpoch,
+    playerState, sourceKind, playing, preparing, active, subtitle,
+    configure, playSegment, speakOneShot, stop, pause, interrupt: pause, clear,
   }
 }

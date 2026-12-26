@@ -24,6 +24,7 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -32,9 +33,12 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -49,10 +53,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -79,13 +89,15 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     private final RestClient chatRestClient;
     private final HttpClient streamClient;
     private final RestClient embeddingRestClient;
+    private final RestClient asrRestClient;
     private final LocalTextEmbeddingEngine localEmbeddingEngine;
 
     @Autowired
     public OpenAiCompatibleModelAdapterClient(AiProperties aiProperties,
                                               ModelLogService modelLogService,
                                               ObjectMapper objectMapper) {
-        this(aiProperties, modelLogService, objectMapper, buildChatClient(aiProperties), buildEmbeddingClient(aiProperties));
+        this(aiProperties, modelLogService, objectMapper, buildChatClient(aiProperties),
+                buildEmbeddingClient(aiProperties), buildAsrClient(aiProperties));
     }
 
     OpenAiCompatibleModelAdapterClient(AiProperties aiProperties,
@@ -93,6 +105,15 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                                        ObjectMapper objectMapper,
                                        RestClient chatRestClient,
                                        RestClient embeddingRestClient) {
+        this(aiProperties, modelLogService, objectMapper, chatRestClient, embeddingRestClient, buildAsrClient(aiProperties));
+    }
+
+    OpenAiCompatibleModelAdapterClient(AiProperties aiProperties,
+                                       ModelLogService modelLogService,
+                                       ObjectMapper objectMapper,
+                                       RestClient chatRestClient,
+                                       RestClient embeddingRestClient,
+                                       RestClient asrRestClient) {
         this.aiProperties = aiProperties;
         this.modelLogService = modelLogService;
         this.objectMapper = objectMapper;
@@ -101,6 +122,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                 .connectTimeout(Duration.ofMillis(aiProperties.getConnectTimeoutMs()))
                 .build();
         this.embeddingRestClient = embeddingRestClient;
+        this.asrRestClient = asrRestClient;
         this.localEmbeddingEngine = new LocalTextEmbeddingEngine(aiProperties.getEmbedding().getLocalDimension());
     }
 
@@ -136,6 +158,21 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                 .build();
     }
 
+    private static RestClient buildAsrClient(AiProperties aiProperties) {
+        AiProperties.AsrProperties asr = aiProperties.getAsr();
+        if (asr == null || asr.getBaseUrl() == null || asr.getBaseUrl().isBlank()) {
+            return null;
+        }
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofMillis(asr.getConnectTimeoutMs()));
+        factory.setReadTimeout(Duration.ofMillis(asr.getReadTimeoutMs()));
+        String baseUrl = asr.getBaseUrl().trim().replaceAll("/+$", "");
+        return RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(factory)
+                .build();
+    }
+
     @Override
     public String chat(ChatRequest req) {
         return invokeChatCompletion(req, false).content();
@@ -143,22 +180,67 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
 
     @Override
     public String streamChat(ChatRequest request, Consumer<String> onDelta) {
+        return streamChat(request, onDelta, () -> false);
+    }
+
+    @Override
+    public String streamChat(ChatRequest request, Consumer<String> onDelta, BooleanSupplier cancelled) {
+        BooleanSupplier cancelFlag = cancelled == null ? () -> false : cancelled;
+        if (cancelFlag.getAsBoolean()) {
+            throw new CancellationException("流式对话已在发起前取消");
+        }
         String model = chatModel(request);
         String scene = request.scene() == null || request.scene().isBlank() ? "STREAM_CHAT" : request.scene();
-        try {
-            return executeAudited(request.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED,
-                    "流式对话失败", () -> {
-                Map<String, Object> body = chatBody(request, model);
-                body.put("stream", true);
-                String content = readStream(body, onDelta);
-                if (content.isEmpty()) {
-                    throw new StreamUnavailableException("流式响应无内容");
+        return executeAudited(request.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED,
+                "流式对话失败", () -> {
+            Map<String, Object> streamBody = chatBody(request, model);
+            streamBody.put("stream", true);
+            AtomicBoolean emittedAnyDelta = new AtomicBoolean(false);
+            Consumer<String> trackedDelta = delta -> {
+                if (cancelFlag.getAsBoolean()) {
+                    throw new CancellationException("流式增量输出前已取消");
                 }
-                return new AuditedResult<>(content, estimateTokens(body.get("messages").toString()));
-            });
-        } catch (StreamUnavailableException ex) {
-            return ModelAdapterClient.super.streamChat(request, onDelta);
-        }
+                if (delta != null && !delta.isEmpty()) {
+                    emittedAnyDelta.set(true);
+                    if (onDelta != null) {
+                        onDelta.accept(delta);
+                    }
+                }
+            };
+            try {
+                String content = readStream(streamBody, trackedDelta, cancelFlag);
+                if (cancelFlag.getAsBoolean()) {
+                    throw new CancellationException("流式对话已取消");
+                }
+                if (!content.isEmpty()) {
+                    return new AuditedResult<>(content, estimateTokens(streamBody.get("messages").toString()));
+                }
+                if (emittedAnyDelta.get()) {
+                    throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式响应内容不一致，已中止重发");
+                }
+                throw new StreamUnavailableException("流式响应无内容");
+            } catch (StreamUnavailableException unavailable) {
+                if (cancelFlag.getAsBoolean()) {
+                    throw new CancellationException("流式对话已取消");
+                }
+                if (emittedAnyDelta.get()) {
+                    throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式响应首字后中断，禁止重发完整请求", unavailable);
+                }
+                // 显式单次非流式 chat 降级（绝不经由接口默认方法递归回流式路径）
+                log.info("上游不支持流式接口或返回空流（{}），降级执行单次非流式对话 scene={}, model={}",
+                        unavailable.getMessage(), scene, model);
+                Map<String, Object> fallbackBody = chatBody(request, model);
+                ChatCompletionResult fallback = performNonStreamChat(fallbackBody, false, cancelFlag);
+                if (cancelFlag.getAsBoolean()) {
+                    throw new CancellationException("非流式降级返回后已取消");
+                }
+                String full = fallback.content() == null ? "" : fallback.content();
+                if (!full.isEmpty() && onDelta != null) {
+                    onDelta.accept(full);
+                }
+                return new AuditedResult<>(full, fallback.promptTokens());
+            }
+        });
     }
 
     private static final class StreamUnavailableException extends BusinessException {
@@ -167,8 +249,8 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         }
     }
 
-    private String readStream(Map<String, Object> body, Consumer<String> onDelta) {
-        int timeout = aiProperties.getReadTimeoutMs();
+    private String readStream(Map<String, Object> body, Consumer<String> onDelta, BooleanSupplier cancelled) {
+        int timeout = Math.max(100, aiProperties.getReadTimeoutMs());
         HttpRequest request;
         try {
             request = HttpRequest.newBuilder(URI.create(chatBaseUrl(aiProperties) + "/chat/completions"))
@@ -183,17 +265,46 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         }
 
         StringBuilder output = new StringBuilder();
+        CompletableFuture<HttpResponse<InputStream>> responseFuture =
+                streamClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response = null;
         try {
-            HttpResponse<InputStream> response = streamClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            // JDK 21 的请求超时只覆盖到响应头，逐行读取还需要独立的超时控制。
+            response = awaitFutureWithCancel(responseFuture, timeout, cancelled);
+            if (cancelled.getAsBoolean()) {
+                closeQuietly(response.body());
+                throw new CancellationException("流式响应到达时客户端已取消");
+            }
+            // JDK 21 的请求超时只覆盖到响应头，逐行读取需要独立超时与实时取消轮询。
             try (var reader = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
                  var input = response.body()) {
                 if (response.statusCode() / 100 != 2) {
-                    throw new StreamUnavailableException("流式接口返回 HTTP " + response.statusCode());
+                    int status = response.statusCode();
+                    if (status == 404 || status == 405 || status == 501) {
+                        throw new StreamUnavailableException("流式接口不支持 HTTP " + status);
+                    }
+                    log.warn("AI stream upstream returned HTTP {} (raw response body suppressed from user-facing error)", status);
+                    throw mapUpstreamHttpStatus(status, true, null);
                 }
                 var lines = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+                boolean sawDone = false;
+                String finishReason = null;
                 while (true) {
-                    String line = reader.submit(lines::readLine).get(timeout, TimeUnit.MILLISECONDS);
+                    if (cancelled.getAsBoolean()) {
+                        throw new CancellationException("流式读取已取消");
+                    }
+                    Future<String> lineFuture = reader.submit(lines::readLine);
+                    String line;
+                    try {
+                        line = awaitFutureWithCancel(lineFuture, timeout, cancelled);
+                    } catch (CancellationException cex) {
+                        closeQuietly(input);
+                        lineFuture.cancel(true);
+                        throw cex;
+                    } catch (TimeoutException tex) {
+                        closeQuietly(input);
+                        lineFuture.cancel(true);
+                        throw tex;
+                    }
                     if (line == null) {
                         break;
                     }
@@ -202,6 +313,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                     }
                     String data = line.substring(5).trim();
                     if ("[DONE]".equals(data)) {
+                        sawDone = true;
                         break;
                     }
                     if (data.isEmpty()) {
@@ -217,23 +329,163 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                     if (event.hasNonNull("error")) {
                         throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式接口返回错误事件");
                     }
-                    String delta = event.path("choices").path(0).path("delta").path("content").asString("");
+                    JsonNode firstChoice = event.path("choices").path(0);
+                    JsonNode finishNode = firstChoice.path("finish_reason");
+                    if (finishNode != null && !finishNode.isMissingNode() && !finishNode.isNull()) {
+                        String candidateReason = finishNode.asString("").trim();
+                        if (!candidateReason.isEmpty()) {
+                            if ("error".equalsIgnoreCase(candidateReason)) {
+                                throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式接口返回异常结束状态");
+                            }
+                            finishReason = candidateReason;
+                        }
+                    }
+                    String delta = firstChoice.path("delta").path("content").asString("");
                     if (!delta.isEmpty()) {
+                        if (cancelled.getAsBoolean()) {
+                            throw new CancellationException("流式增量输出前已取消");
+                        }
                         output.append(delta);
                         if (onDelta != null) {
                             onDelta.accept(delta);
                         }
                     }
                 }
+                if (cancelled.getAsBoolean()) {
+                    throw new CancellationException("流式读取已取消");
+                }
+                boolean completedCleanly = sawDone || (finishReason != null && !finishReason.isEmpty());
+                if (!completedCleanly) {
+                    if (output.isEmpty()) {
+                        throw new StreamUnavailableException("流式响应未收到完成信号即提前结束");
+                    }
+                    throw new BusinessException(ErrorCode.MODEL_CALL_FAILED,
+                            "流式响应未收到完成信号（缺少 [DONE] 或 finish_reason）即提前结束，已拒绝保存残缺回答");
+                }
             }
             return output.toString();
+        } catch (CancellationException ex) {
+            responseFuture.cancel(true);
+            if (response != null) {
+                closeQuietly(response.body());
+            }
+            throw ex;
         } catch (InterruptedException ex) {
+            responseFuture.cancel(true);
+            if (response != null) {
+                closeQuietly(response.body());
+            }
             Thread.currentThread().interrupt();
+            if (cancelled.getAsBoolean()) {
+                throw new CancellationException("流式请求因取消而中断");
+            }
             throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式请求中断", ex);
-        } catch (HttpTimeoutException | TimeoutException ex) {
-            throw new BusinessException(ErrorCode.MODEL_OR_SANDBOX_TIMEOUT, "流式请求超时", ex);
-        } catch (IOException | ExecutionException ex) {
-            throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式请求读取失败", ex);
+        } catch (Throwable ex) {
+            responseFuture.cancel(true);
+            if (response != null) {
+                closeQuietly(response.body());
+            }
+            throw classifyStreamFailure(ex, cancelled);
+        }
+    }
+
+    private static <T> T awaitFutureWithCancel(Future<T> future, long timeoutMs, BooleanSupplier cancelled)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(50L, timeoutMs));
+        while (true) {
+            if (cancelled.getAsBoolean()) {
+                future.cancel(true);
+                throw new CancellationException("请求已取消");
+            }
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMs <= 0) {
+                future.cancel(true);
+                throw new TimeoutException("流式响应等待超时");
+            }
+            long sliceMs = Math.min(remainingMs, 50L);
+            try {
+                return future.get(sliceMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException sliceExpired) {
+                // continue polling cancellation flag until overall deadline
+            }
+        }
+    }
+
+    private static boolean hasCauseInChain(Throwable ex, Class<? extends Throwable> targetType) {
+        Throwable cursor = ex;
+        int depth = 0;
+        while (cursor != null && depth++ < 16) {
+            if (targetType.isInstance(cursor)) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    private static boolean isTimeoutThrowable(Throwable ex) {
+        // 连接超时/拒绝属于上游网络不可达（503），不属于读取超时（504）
+        if (hasCauseInChain(ex, HttpConnectTimeoutException.class)
+                || hasCauseInChain(ex, ConnectException.class)) {
+            return false;
+        }
+        if (hasCauseInChain(ex, SocketTimeoutException.class)
+                || hasCauseInChain(ex, HttpTimeoutException.class)
+                || hasCauseInChain(ex, TimeoutException.class)) {
+            return true;
+        }
+        Throwable cursor = ex;
+        int depth = 0;
+        while (cursor != null && depth++ < 16) {
+            String msg = cursor.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(Locale.ROOT);
+                if (lower.contains("connect timed out")) {
+                    return false;
+                }
+                if (lower.contains("timed out")) {
+                    return true;
+                }
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    private static RuntimeException classifyStreamFailure(Throwable ex, BooleanSupplier cancelled) {
+        Throwable cursor = ex;
+        while (cursor instanceof ExecutionException
+                || cursor instanceof CompletionException
+                || cursor instanceof UncheckedIOException) {
+            if (cursor.getCause() == null) {
+                break;
+            }
+            cursor = cursor.getCause();
+        }
+        if (cursor instanceof CancellationException cex) {
+            return cex;
+        }
+        if (cancelled != null && cancelled.getAsBoolean()) {
+            return new CancellationException("流式请求已取消");
+        }
+        if (cursor instanceof BusinessException be) {
+            return be;
+        }
+        if (isTimeoutThrowable(cursor)) {
+            return new BusinessException(ErrorCode.MODEL_OR_SANDBOX_TIMEOUT, "流式请求超时", ex);
+        }
+        if (hasCauseInChain(cursor, IOException.class)) {
+            return new BusinessException(ErrorCode.UPSTREAM_NETWORK_ERROR, "流式请求网络中断或无法连接上游服务", ex);
+        }
+        return new BusinessException(ErrorCode.MODEL_CALL_FAILED, "流式请求读取失败", ex);
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream != null) {
+            try {
+                stream.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 
@@ -417,7 +669,12 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
 
     @Override
     public TranscriptResultDTO transcribeAudio(String localFilePath) {
-        String model = aiProperties.getAsrModel();
+        AsrConfigResolver.ResolvedAsrConfig resolved = AsrConfigResolver.resolve(aiProperties);
+        if (!resolved.configured() || !resolved.available() || asrRestClient == null) {
+            throw new BusinessException(ErrorCode.ASR_UNAVAILABLE, resolved.statusMessage());
+        }
+        String asrKey = resolved.apiKey();
+        String model = resolved.model();
         Path path = Path.of(localFilePath);
         if (!Files.exists(path)) {
             throw new BusinessException(ErrorCode.TRANSCRIBE_FAILED, "音频文件不存在: " + localFilePath);
@@ -428,14 +685,17 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         multipart.add("response_format", "verbose_json");
         multipart.add("file", new FileSystemResource(path));
 
-        return executeAudited(null, "ASR", model, ErrorCode.TRANSCRIBE_FAILED, "云端语音转写失败", () -> {
-            String raw = executeWithRetry(() -> chatRestClient.post()
-                    .uri("/audio/transcriptions")
-                    .header(HttpHeaders.AUTHORIZATION, bearerHeader())
-                    .contentType(MediaType.MULTIPART_FORM_DATA)
-                    .body(multipart)
-                    .retrieve()
-                    .body(String.class));
+        long start = System.currentTimeMillis();
+        try {
+            String raw = executeWithRetry(() -> {
+                RestClient.RequestBodySpec spec = asrRestClient.post()
+                        .uri("/audio/transcriptions")
+                        .contentType(MediaType.MULTIPART_FORM_DATA);
+                if (!asrKey.isEmpty()) {
+                    spec = spec.header(HttpHeaders.AUTHORIZATION, "Bearer " + asrKey);
+                }
+                return spec.body(multipart).retrieve().body(String.class);
+            });
 
             JsonNode root = objectMapper.readTree(raw);
             String text = root.path("text").asString("");
@@ -455,8 +715,35 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
             if (segments.isEmpty() && !text.isBlank()) {
                 segments.add(new TranscriptSegmentDTO(0.0, duration, text));
             }
-            return new AuditedResult<>(new TranscriptResultDTO(text, duration, language, segments), 0);
-        });
+            modelLogService.recordSuccess(null, "ASR", model, System.currentTimeMillis() - start, 0);
+            return new TranscriptResultDTO(text, duration, language, segments);
+        } catch (BusinessException ex) {
+            modelLogService.recordFailure(null, "ASR", model, System.currentTimeMillis() - start, 0, ex.getMessage());
+            throw ex;
+        } catch (Exception ex) {
+            String msg = "云端语音转写失败（" + sanitizeEndpoint(resolved.baseUrl()) + " / " + model + "）: " + ex.getClass().getSimpleName();
+            modelLogService.recordFailure(null, "ASR", model, System.currentTimeMillis() - start, 0, msg);
+            throw new BusinessException(ErrorCode.TRANSCRIBE_FAILED, msg, ex);
+        }
+    }
+
+    /** 解析生效的 ASR 供应商模式，供健康检查与状态接口使用。 */
+    public String resolvedAsrProvider() {
+        return AsrConfigResolver.resolve(aiProperties).provider();
+    }
+
+    private String resolveAsrProvider(AiProperties.AsrProperties asr) {
+        String configured = asr == null || asr.getProvider() == null
+                ? "auto"
+                : asr.getProvider().trim().toLowerCase(Locale.ROOT);
+        if ("disabled".equals(configured) || "none".equals(configured)) {
+            return "disabled";
+        }
+        boolean hasUrl = asr != null && asr.getBaseUrl() != null && !asr.getBaseUrl().isBlank();
+        if ("openai-compatible".equals(configured) || "remote".equals(configured)) {
+            return hasUrl ? "openai-compatible" : "disabled";
+        }
+        return hasUrl ? "openai-compatible" : "disabled";
     }
 
     @Override
@@ -515,13 +802,31 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         try {
             return invokeChatCompletion(req, true);
         } catch (BusinessException ex) {
-            String msg = ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(Locale.ROOT);
-            if (msg.contains("http 400") && (msg.contains("response_format") || msg.contains("json_object"))) {
+            if (isResponseFormatUnsupported(ex)) {
                 log.warn("Upstream rejected response_format=json_object, falling back to prompt-only JSON mode for scene={}", req.scene());
                 return invokeChatCompletion(req, false);
             }
             throw ex;
         }
+    }
+
+    private static boolean isResponseFormatUnsupported(BusinessException ex) {
+        String msg = ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(Locale.ROOT);
+        if (msg.contains("http 400") && (msg.contains("response_format") || msg.contains("json_object"))) {
+            return true;
+        }
+        Throwable cause = ex.getCause();
+        while (cause != null) {
+            if (cause instanceof HttpStatusCodeException httpEx && httpEx.getStatusCode().value() == 400) {
+                String body = httpEx.getResponseBodyAsString();
+                String lower = body == null ? "" : body.toLowerCase(Locale.ROOT);
+                if (lower.contains("response_format") || lower.contains("json_object")) {
+                    return true;
+                }
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     private String chatModel(ChatRequest req) {
@@ -558,18 +863,28 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         }
 
         return executeAudited(req.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED, "大模型对话调用失败", () -> {
-            String raw = postChatJson("/chat/completions", body);
-            JsonNode root = objectMapper.readTree(raw);
-            JsonNode firstChoice = root.path("choices").path(0);
-            String content = firstChoice.path("message").path("content").asString("");
-            String finishReason = firstChoice.path("finish_reason").asString("unknown");
-            int promptTokens = root.path("usage").path("prompt_tokens").asInt(estimateTokens(body.get("messages").toString()));
-            int completionTokens = root.path("usage").path("completion_tokens").asInt(estimateTokens(content));
-            return new AuditedResult<>(
-                    new ChatCompletionResult(content, finishReason, promptTokens, completionTokens, jsonObjectMode),
-                    promptTokens
-            );
+            ChatCompletionResult completion = performNonStreamChat(body, jsonObjectMode, null);
+            return new AuditedResult<>(completion, completion.promptTokens());
         });
+    }
+
+    private ChatCompletionResult performNonStreamChat(Map<String, Object> body,
+                                                      boolean jsonObjectMode,
+                                                      BooleanSupplier cancelled) {
+        if (cancelled != null && cancelled.getAsBoolean()) {
+            throw new CancellationException("非流式对话在发起前已取消");
+        }
+        String raw = postChatJson("/chat/completions", body, cancelled);
+        if (cancelled != null && cancelled.getAsBoolean()) {
+            throw new CancellationException("非流式对话返回后已取消");
+        }
+        JsonNode root = objectMapper.readTree(raw);
+        JsonNode firstChoice = root.path("choices").path(0);
+        String content = firstChoice.path("message").path("content").asString("");
+        String finishReason = firstChoice.path("finish_reason").asString("unknown");
+        int promptTokens = root.path("usage").path("prompt_tokens").asInt(estimateTokens(body.get("messages").toString()));
+        int completionTokens = root.path("usage").path("completion_tokens").asInt(estimateTokens(content));
+        return new ChatCompletionResult(content, finishReason, promptTokens, completionTokens, jsonObjectMode);
     }
 
     private int resolveStructuredMaxTokens(String scene) {
@@ -577,7 +892,8 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
             return aiProperties.getStructuredMaxTokens();
         }
         String upper = scene.toUpperCase(Locale.ROOT);
-        if (upper.startsWith("LESSON_GENERATE") || upper.startsWith("LESSON_REPAIR")) {
+        if (upper.startsWith("LESSON_GENERATE") || upper.startsWith("LESSON_REPAIR")
+                || upper.startsWith("LECTURE_SCRIPT_GENERATE")) {
             return aiProperties.getLessonMaxTokens();
         }
         if (upper.startsWith("INTENT_EXTRACT")) {
@@ -788,68 +1104,98 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
             AuditedResult<R> result = invocation.get();
             modelLogService.recordSuccess(projectId, scene, model, System.currentTimeMillis() - start, result.promptTokens());
             return result.value();
+        } catch (CancellationException ex) {
+            throw ex;
         } catch (BusinessException ex) {
             modelLogService.recordFailure(projectId, scene, model, System.currentTimeMillis() - start, 0, ex.getMessage());
             throw ex;
         } catch (Exception ex) {
-            modelLogService.recordFailure(projectId, scene, model, System.currentTimeMillis() - start, 0, ex.getMessage());
-            throw new BusinessException(fallbackErrorCode, errorPrefix + ": " + ex.getMessage(), ex);
+            modelLogService.recordFailure(projectId, scene, model, System.currentTimeMillis() - start, 0, ex.getClass().getSimpleName());
+            throw new BusinessException(fallbackErrorCode, errorPrefix + "（" + ex.getClass().getSimpleName() + "）", ex);
         }
     }
 
     private String postChatJson(String uri, Object body) {
+        return postChatJson(uri, body, null);
+    }
+
+    private String postChatJson(String uri, Object body, BooleanSupplier cancelled) {
         return executeWithRetry(() -> chatRestClient.post()
                 .uri(uri)
                 .header(HttpHeaders.AUTHORIZATION, bearerHeader())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(body)
                 .retrieve()
-                .body(String.class));
+                .body(String.class), cancelled);
     }
 
     private String bearerHeader() {
         return "Bearer " + aiProperties.getApiKey();
     }
 
+    private static BusinessException mapUpstreamHttpStatus(int status, boolean streaming, Throwable cause) {
+        String label = streaming ? "大模型流式接口" : "上游模型服务";
+        if (status == 429) {
+            return new BusinessException(ErrorCode.MODEL_RATE_LIMITED, label + "触发限流 (HTTP 429)，请稍后重试", cause);
+        }
+        if (status == 503) {
+            return new BusinessException(ErrorCode.UPSTREAM_NETWORK_ERROR, label + "暂不可用 (HTTP 503)，请稍后重试", cause);
+        }
+        if (status == 504) {
+            return new BusinessException(ErrorCode.MODEL_OR_SANDBOX_TIMEOUT, label + "网关超时 (HTTP 504)", cause);
+        }
+        if (status == 401 || status == 403) {
+            return new BusinessException(ErrorCode.MODEL_CALL_FAILED, label + " API 鉴权失败 (HTTP " + status + ")", cause);
+        }
+        return new BusinessException(ErrorCode.MODEL_CALL_FAILED, label + "返回异常 (HTTP " + status + ")", cause);
+    }
+
     private <R> R executeWithRetry(Supplier<R> action) {
+        return executeWithRetry(action, null);
+    }
+
+    private <R> R executeWithRetry(Supplier<R> action, BooleanSupplier cancelled) {
         int maxRetries = aiProperties.getMaxRetries();
         long backoffMs = 500L;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            if (cancelled != null && cancelled.getAsBoolean()) {
+                throw new CancellationException("上游请求已取消");
+            }
             try {
                 return action.get();
             } catch (HttpStatusCodeException ex) {
                 int status = ex.getStatusCode().value();
                 boolean retryable = status == 429 || status >= 500;
                 if (retryable && attempt < maxRetries) {
+                    if (cancelled != null && cancelled.getAsBoolean()) {
+                        throw new CancellationException("上游重试前已取消");
+                    }
                     log.warn("AI upstream returned HTTP {}, retrying attempt {}/{} after {}ms", status, attempt + 1, maxRetries, backoffMs);
                     sleepQuietly(backoffMs);
                     backoffMs *= 2;
                     continue;
                 }
-                String key = aiProperties.getApiKey();
-                String responseBody = ex.getResponseBodyAsString();
-                if (key != null && !key.isBlank() && responseBody.contains(key)) {
-                    throw new BusinessException(status == 504 ? ErrorCode.MODEL_OR_SANDBOX_TIMEOUT : ErrorCode.MODEL_CALL_FAILED,
-                            "大模型接口返回 HTTP " + status);
+                log.warn("AI upstream returned HTTP {} (raw response body suppressed from user-facing error)", status);
+                throw mapUpstreamHttpStatus(status, false, ex);
+            } catch (RestClientException ex) {
+                boolean isTimeout = isTimeoutThrowable(ex);
+                boolean isIo = isTimeout || ex instanceof ResourceAccessException || hasCauseInChain(ex, IOException.class);
+                if (!isIo) {
+                    throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "上游模型服务响应处理异常", ex);
                 }
-                if (status == 504) {
-                    throw new BusinessException(ErrorCode.MODEL_OR_SANDBOX_TIMEOUT, "大模型服务网关超时 (504)", ex);
-                }
-                throw new BusinessException(ErrorCode.MODEL_CALL_FAILED,
-                        "大模型接口返回 HTTP " + status + ": " + responseBody, ex);
-            } catch (ResourceAccessException ex) {
-                boolean isTimeout = ex.getCause() instanceof SocketTimeoutException
-                        || (ex.getMessage() != null && ex.getMessage().toLowerCase(Locale.ROOT).contains("timed out"));
                 if (attempt < maxRetries) {
-                    log.warn("AI upstream IO error ({}), retrying attempt {}/{} after {}ms", ex.getMessage(), attempt + 1, maxRetries, backoffMs);
+                    if (cancelled != null && cancelled.getAsBoolean()) {
+                        throw new CancellationException("上游重试前已取消");
+                    }
+                    log.warn("AI upstream IO error ({}), retrying attempt {}/{} after {}ms", ex.getClass().getSimpleName(), attempt + 1, maxRetries, backoffMs);
                     sleepQuietly(backoffMs);
                     backoffMs *= 2;
                     continue;
                 }
                 if (isTimeout) {
-                    throw new BusinessException(ErrorCode.MODEL_OR_SANDBOX_TIMEOUT, "大模型调用超时: " + ex.getMessage(), ex);
+                    throw new BusinessException(ErrorCode.MODEL_OR_SANDBOX_TIMEOUT, "上游模型服务调用超时，请稍后重试", ex);
                 }
-                throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "无法连接大模型服务: " + ex.getMessage(), ex);
+                throw new BusinessException(ErrorCode.UPSTREAM_NETWORK_ERROR, "无法连接上游模型服务或网络中断，请检查网络或配置", ex);
             }
         }
         throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "大模型调用重试耗尽");

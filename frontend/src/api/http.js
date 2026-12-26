@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { classifyHttpError } from './errorClassifier'
+import { classifyHttpError } from './errorClassifier.js'
+import { buildTeacherAuthHeaders, clearAuthSession, hasTrustedCredentials } from './authContext.js'
 
 const http = axios.create({
   baseURL: '/api',
@@ -8,8 +9,7 @@ const http = axios.create({
 })
 
 http.interceptors.request.use((config) => {
-  const teacherId = localStorage.getItem('teacherId') || 'teacher-demo-01'
-  config.headers['X-Teacher-Id'] = teacherId
+  Object.assign(config.headers, buildTeacherAuthHeaders())
   return config
 })
 
@@ -33,6 +33,9 @@ http.interceptors.response.use(
     return payload
   },
   (error) => {
+    if (error?.response?.status === 401 && hasTrustedCredentials()) {
+      clearAuthSession()
+    }
     const info = classifyHttpError(error)
     error.errorCategory = info.category
     error.userMessage = info.message
@@ -62,9 +65,8 @@ http.interceptors.response.use(
   },
 )
 
-function handleErrorCode(code, message, traceId) {
-  const suffix = traceId ? ` [traceId: ${traceId}]` : ''
-  ElMessage.error(`[${code}] ${message}${suffix}`)
+function handleErrorCode(code, message) {
+  ElMessage.error(message || `操作失败（错误码 ${code}）`)
 }
 
 export default http
