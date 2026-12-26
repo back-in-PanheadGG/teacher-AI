@@ -24,5 +24,77 @@ services:
       timeout: 3s
       retries: 20
 
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: teacher-ai-backend:latest
+    container_name: teacher-ai-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-teacher_ai}?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-teacher_ai}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?请先配置强口令 SPRING_DATASOURCE_PASSWORD}
+      JPA_DDL_AUTO: ${JPA_DDL_AUTO:-validate}
+      STORAGE_ROOT: /app/storage
+      TEACHERAI_MOCK_AI: ${TEACHERAI_MOCK_AI:-false}
+      AI_BASE_URL: ${AI_BASE_URL:-https://api.deepseek.com/v1}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_CHAT_MODEL: ${AI_CHAT_MODEL:-deepseek-chat}
+      AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-auto}
+      AI_EMBEDDING_BASE_URL: ${AI_EMBEDDING_BASE_URL:-}
+      AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
+      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-text-embedding-3-small}
+      ASR_PROVIDER: ${ASR_PROVIDER:-auto}
+      ASR_BASE_URL: ${ASR_BASE_URL:-}
+      ASR_API_KEY: ${ASR_API_KEY:-}
+      ASR_MODEL: ${ASR_MODEL:-whisper-1}
+      TTS_PROVIDER: ${TTS_PROVIDER:-disabled}
+      TTS_BASE_URL: ${TTS_BASE_URL:-}
+      TTS_API_KEY: ${TTS_API_KEY:-}
+      TTS_MODEL: ${TTS_MODEL:-tts-1}
+      TTS_VOICE: ${TTS_VOICE:-zh-CN-XiaoxiaoNeural}
+      AUTH_MODE: ${AUTH_MODE:-demo}
+      AUTH_SIGNING_SECRET: ${AUTH_SIGNING_SECRET:-}
+      FANYA_SIGNING_SECRET: ${FANYA_SIGNING_SECRET:-}
+      TRUSTED_GATEWAY_SECRET: ${TRUSTED_GATEWAY_SECRET:-}
+      TRUSTED_GATEWAY_IPS: ${TRUSTED_GATEWAY_IPS:-}
+      ALLOW_DEMO_FALLBACK: ${ALLOW_DEMO_FALLBACK:-true}
+      REQUIRE_AUTH_HEADER: ${REQUIRE_AUTH_HEADER:-false}
+      SEED_DEMO_PROJECT: ${SEED_DEMO_PROJECT:-true}
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}
+      FANYA_ALLOWED_ORIGINS: ${FANYA_ALLOWED_ORIGINS:-http://localhost:*,http://127.0.0.1:*}
+    ports:
+      - "${BACKEND_BIND_ADDR:-127.0.0.1}:${BACKEND_PORT:-8080}:8080"
+    volumes:
+      - teacher_ai_storage:/app/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/system/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 35s
+      retries: 12
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_ALLOW_DEMO_AUTH: ${VITE_ALLOW_DEMO_AUTH:-true}
+    image: teacher-ai-frontend:latest
+    container_name: teacher-ai-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_PORT:-5173}:80"
+
 volumes:
   teacher_ai_mysql_data:
+  teacher_ai_storage:

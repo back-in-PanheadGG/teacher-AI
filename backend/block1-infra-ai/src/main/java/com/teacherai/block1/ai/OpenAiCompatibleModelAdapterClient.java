@@ -86,7 +86,10 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     private final AiProperties aiProperties;
     private final ModelLogService modelLogService;
     private final ObjectMapper objectMapper;
-    private final RestClient chatRestClient;
+    private volatile RestClient chatRestClient;
+    private volatile String chatClientBaseUrl;
+    private final boolean customChatClientInjected;
+    private final Object chatClientLock = new Object();
     private final HttpClient streamClient;
     private final RestClient embeddingRestClient;
     private final RestClient asrRestClient;
@@ -97,7 +100,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                                               ModelLogService modelLogService,
                                               ObjectMapper objectMapper) {
         this(aiProperties, modelLogService, objectMapper, buildChatClient(aiProperties),
-                buildEmbeddingClient(aiProperties), buildAsrClient(aiProperties));
+                buildEmbeddingClient(aiProperties), buildAsrClient(aiProperties), false);
     }
 
     OpenAiCompatibleModelAdapterClient(AiProperties aiProperties,
@@ -105,7 +108,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                                        ObjectMapper objectMapper,
                                        RestClient chatRestClient,
                                        RestClient embeddingRestClient) {
-        this(aiProperties, modelLogService, objectMapper, chatRestClient, embeddingRestClient, buildAsrClient(aiProperties));
+        this(aiProperties, modelLogService, objectMapper, chatRestClient, embeddingRestClient, buildAsrClient(aiProperties), true);
     }
 
     OpenAiCompatibleModelAdapterClient(AiProperties aiProperties,
@@ -114,16 +117,42 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                                        RestClient chatRestClient,
                                        RestClient embeddingRestClient,
                                        RestClient asrRestClient) {
+        this(aiProperties, modelLogService, objectMapper, chatRestClient, embeddingRestClient, asrRestClient, true);
+    }
+
+    private OpenAiCompatibleModelAdapterClient(AiProperties aiProperties,
+                                               ModelLogService modelLogService,
+                                               ObjectMapper objectMapper,
+                                               RestClient chatRestClient,
+                                               RestClient embeddingRestClient,
+                                               RestClient asrRestClient,
+                                               boolean customChatClientInjected) {
         this.aiProperties = aiProperties;
         this.modelLogService = modelLogService;
         this.objectMapper = objectMapper;
         this.chatRestClient = chatRestClient;
+        this.chatClientBaseUrl = chatBaseUrl(aiProperties);
+        this.customChatClientInjected = customChatClientInjected;
         this.streamClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(aiProperties.getConnectTimeoutMs()))
                 .build();
         this.embeddingRestClient = embeddingRestClient;
         this.asrRestClient = asrRestClient;
         this.localEmbeddingEngine = new LocalTextEmbeddingEngine(aiProperties.getEmbedding().getLocalDimension());
+    }
+
+    /** 支持运行时热更新 AI Base URL：若配置变更则按最新地址重建 RestClient（测试注入自定义客户端时保持兼容）。 */
+    private RestClient activeChatRestClient() {
+        String latestBaseUrl = chatBaseUrl(aiProperties);
+        if (!customChatClientInjected && !latestBaseUrl.equals(chatClientBaseUrl)) {
+            synchronized (chatClientLock) {
+                if (!latestBaseUrl.equals(chatClientBaseUrl)) {
+                    this.chatRestClient = buildChatClient(aiProperties);
+                    this.chatClientBaseUrl = latestBaseUrl;
+                }
+            }
+        }
+        return this.chatRestClient;
     }
 
     private static RestClient buildChatClient(AiProperties aiProperties) {
@@ -1120,7 +1149,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     }
 
     private String postChatJson(String uri, Object body, BooleanSupplier cancelled) {
-        return executeWithRetry(() -> chatRestClient.post()
+        return executeWithRetry(() -> activeChatRestClient().post()
                 .uri(uri)
                 .header(HttpHeaders.AUTHORIZATION, bearerHeader())
                 .contentType(MediaType.APPLICATION_JSON)

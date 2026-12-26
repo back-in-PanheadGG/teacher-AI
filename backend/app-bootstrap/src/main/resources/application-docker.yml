@@ -1,0 +1,39 @@
+# ==============================================================================
+# Teacher-AI Docker 容器化运行配置（--spring.profiles.active=docker）
+# 自动连接同栈 MySQL 8.0，启用全部真实业务区块，存储与运行时 API 配置持久化至 /app/storage
+# ==============================================================================
+
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://mysql:3306/teacher_ai?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${SPRING_DATASOURCE_USERNAME:teacher_ai}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:20}
+      minimum-idle: ${DB_POOL_MIN_IDLE:4}
+      connection-timeout: 10000
+  jpa:
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:validate}
+    open-in-view: false
+
+teacherai:
+  mock:
+    block1-ai: ${TEACHERAI_MOCK_AI:false}
+    block2-rag: false
+    block3-chat: false
+    block4-lesson: false
+    block4-code: false
+    block5-runtime: false
+
+app:
+  ai:
+    mock: ${TEACHERAI_MOCK_AI:false}
+  infra:
+    auth-mode: ${AUTH_MODE:demo}
+    allow-demo-fallback: ${ALLOW_DEMO_FALLBACK:true}
+    require-auth-header: ${REQUIRE_AUTH_HEADER:false}
+    seed-demo-project: ${SEED_DEMO_PROJECT:true}
+    storage-root: ${STORAGE_ROOT:/app/storage}
+    cors-allowed-origins: ${FANYA_ALLOWED_ORIGINS:http://localhost:*,http://127.0.0.1:*}

@@ -41,6 +41,7 @@
           @open-course-starter="openCourseStarter"
           @material-uploaded="loadMaterials"
           @open-knowledge-pane="openArtifactMode('knowledge')"
+          @open-api-settings="apiSettingsVisible = true"
         />
       </div>
     </Transition>
@@ -147,6 +148,7 @@
     </el-dialog>
     <CourseStarterModal v-model="courseStarterVisible" :project-id="currentProjectId" :busy="startingCourse"
       @start="startCourse" />
+    <ApiSettingsModal v-model="apiSettingsVisible" @saved="loadSystemInfo" />
   </div>
 </template>
 
@@ -162,6 +164,7 @@ import AgentSidebar from './components/AgentSidebar.vue'
 import AgentChatPane from './components/AgentChatPane.vue'
 import ArtifactCanvasPane from './components/ArtifactCanvasPane.vue'
 import CourseStarterModal from './components/CourseStarterModal.vue'
+import ApiSettingsModal from './components/ApiSettingsModal.vue'
 import { useEventStream } from './composables/useEventStream'
 import { MAX_TASK_EVENTS } from './constants/workspace'
 
@@ -233,6 +236,7 @@ onBeforeUnmount(() => {
 })
 
 const createDialogVisible = ref(false)
+const apiSettingsVisible = ref(false)
 const creatingProject = ref(false)
 const newProjectForm = reactive({ name: '', subject: '' })
 

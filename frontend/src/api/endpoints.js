@@ -37,6 +37,9 @@ export const taskApi = {
 export const systemApi = {
   info: () => http.get('/system/info'),
   modelLogs: (projectId) => http.get('/system/model-logs', { params: { projectId } }),
+  getAiConfig: () => http.get('/system/ai-config'),
+  updateAiConfig: (payload) => http.put('/system/ai-config', payload),
+  testAiConfig: (payload) => http.post('/system/ai-config/test', payload),
 }
 
 export const audioApi = {

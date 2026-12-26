@@ -132,6 +132,16 @@
         @click="emit('open-student-portal')">学生听课端</el-button>
       <div class="footer-row">
         <span class="tone-label model-label" :data-tone="aiMock ? 'warm' : 'accent'" :title="modelLabel">{{ modelLabel }}</span>
+        <el-button
+          link
+          size="small"
+          type="primary"
+          :icon="Setting"
+          aria-label="模型 API 设置"
+          @click="$emit('open-api-settings')"
+        >
+          API 设置
+        </el-button>
       </div>
       <div class="footer-row">
         <div class="teacher-context">
@@ -156,7 +166,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  Check, CircleCheck, Close, Connection, Document, Loading, Moon, Plus, Sunny, Upload, Warning,
+  Check, CircleCheck, Close, Connection, Document, Loading, Moon, Plus, Setting, Sunny, Upload, Warning,
 } from '@element-plus/icons-vue'
 import { getTeacherId, materialApi, setTeacherId } from '../api/endpoints'
 import { useTheme } from '../composables/useTheme'
@@ -190,6 +200,7 @@ const emit = defineEmits([
   'update:boundMaterialIds',
   'material-uploaded',
   'open-knowledge-pane',
+  'open-api-settings',
   'close-mobile-sidebar',
 ])
 

@@ -1,6 +1,7 @@
 package com.teacherai.block1.system;
 
 import com.teacherai.block1.ai.AiProperties;
+import com.teacherai.block1.ai.AiRuntimeConfigService;
 import com.teacherai.block1.ai.AudioTranscribeService;
 import com.teacherai.block1.ai.ModelLogDTO;
 import com.teacherai.block1.ai.ModelLogService;
@@ -10,6 +11,8 @@ import com.teacherai.block1.web.ActorContextHolder;
 import com.teacherai.block1.web.TeacherContext;
 import com.teacherai.contract.common.ActorContext;
 import com.teacherai.contract.common.ApiResponse;
+import com.teacherai.contract.common.BusinessException;
+import com.teacherai.contract.common.ErrorCode;
 import com.teacherai.contract.common.ProjectOwnershipChecker;
 import com.teacherai.contract.tts.TtsService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -17,6 +20,9 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -47,6 +53,7 @@ public class SystemController {
     private final ObjectProvider<TtsService> ttsServices;
     private final ObjectProvider<AudioTranscribeService> asrServices;
     private final ObjectProvider<DataSource> dataSources;
+    private final ObjectProvider<AiRuntimeConfigService> aiRuntimeConfigServices;
 
     public SystemController(AiProperties aiProperties,
                             InfraProperties infraProperties,
@@ -57,7 +64,8 @@ public class SystemController {
                             ProjectService projectService,
                             ObjectProvider<TtsService> ttsServices,
                             ObjectProvider<AudioTranscribeService> asrServices,
-                            ObjectProvider<DataSource> dataSources) {
+                            ObjectProvider<DataSource> dataSources,
+                            ObjectProvider<AiRuntimeConfigService> aiRuntimeConfigServices) {
         this.aiProperties = aiProperties;
         this.infraProperties = infraProperties;
         this.mockFlagsProperties = mockFlagsProperties;
@@ -68,6 +76,7 @@ public class SystemController {
         this.ttsServices = ttsServices;
         this.asrServices = asrServices;
         this.dataSources = dataSources;
+        this.aiRuntimeConfigServices = aiRuntimeConfigServices;
     }
 
     @Operation(summary = "服务健康与可用性探活（检查数据库、存储目录及 AI/TTS/ASR 配置）")
@@ -156,5 +165,35 @@ public class SystemController {
             return ApiResponse.ok(modelLogService.listRecentLogs(projectId));
         }
         return ApiResponse.ok(modelLogService.listRecentLogsForProjects(projectService.listOwnedProjectIds()));
+    }
+
+    @Operation(summary = "获取教师端大模型 API 配置（仅支持 DeepSeek 官方与 OpenAI 接口，密钥严格脱敏）")
+    @GetMapping("/ai-config")
+    public ApiResponse<AiRuntimeConfigService.AiConfigView> getAiConfig() {
+        return ApiResponse.ok(requireAiConfigService().getConfig());
+    }
+
+    @Operation(summary = "更新教师端大模型 API 配置并持久化热生效（仅支持 DeepSeek 官方与 OpenAI 接口）")
+    @PutMapping("/ai-config")
+    public ApiResponse<AiRuntimeConfigService.AiConfigView> updateAiConfig(
+            @RequestBody AiRuntimeConfigService.UpdateAiConfigRequest request) {
+        ActorContext current = ActorContextHolder.get();
+        String actorId = current != null ? current.actorId() : TeacherContext.getTeacherId();
+        return ApiResponse.ok(requireAiConfigService().updateConfig(request, actorId));
+    }
+
+    @Operation(summary = "测试 DeepSeek 官方或 OpenAI 接口连通性与凭据有效性")
+    @PostMapping("/ai-config/test")
+    public ApiResponse<AiRuntimeConfigService.AiConnectionTestResult> testAiConfig(
+            @RequestBody(required = false) AiRuntimeConfigService.TestAiConfigRequest request) {
+        return ApiResponse.ok(requireAiConfigService().testConnection(request));
+    }
+
+    private AiRuntimeConfigService requireAiConfigService() {
+        AiRuntimeConfigService service = aiRuntimeConfigServices == null ? null : aiRuntimeConfigServices.getIfAvailable();
+        if (service == null) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "AI 配置服务未初始化");
+        }
+        return service;
     }
 }
