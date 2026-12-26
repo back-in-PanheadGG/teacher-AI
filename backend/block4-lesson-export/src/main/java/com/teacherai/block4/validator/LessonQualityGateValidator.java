@@ -369,6 +369,10 @@ public class LessonQualityGateValidator {
                 hints.add(label + " 需补全 options（至少 2 个）、correctKey 与 explanation");
                 continue;
             }
+            if (isBlank(payload.question())) {
+                problems.add(label + " 缺少非空题干 question");
+                hints.add(label + " 需提供清晰的随堂测验题干");
+            }
 
             List<ExerciseOptionDTO> options = payload.options() == null ? List.of() : payload.options();
             if (options.size() < 2) {

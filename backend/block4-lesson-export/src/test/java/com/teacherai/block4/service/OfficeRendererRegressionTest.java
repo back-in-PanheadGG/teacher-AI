@@ -86,7 +86,7 @@ class OfficeRendererRegressionTest {
             assertThat(allProse).doesNotContain("`left <= right`");
             assertThat(allProse).doesNotContain("> 本课通过");
             assertThat(allProse).contains("课堂导入").contains("闭区间").contains("left <= right").contains("本课通过");
-            assertThat(allProse).contains("$y = ax^2 + bx + c$");
+            assertThat(allProse).contains("y = ax² + bx + c").doesNotContain("$y = ax^2 + bx + c$");
 
             assertThat(hasBoldRun).isTrue();
             assertThat(hasItalicRun).isTrue();
@@ -444,5 +444,56 @@ class OfficeRendererRegressionTest {
                 List.of(new TermGlossDTO("闭区间", "包含 `left` 和 `right` 两端点的搜索范围", "两头都算在内")),
                 List.of()
         );
+    }
+
+    @Test
+    void p206_multilineTitleAndMixedCjkAsciiNeverOverflowCoverOrClipFooter() throws Exception {
+        String elevenLineTitle = "甲\n".repeat(10) + "甲";
+        String mixedMultilineTitle = "Line1_Python_数学建模\nLine2_斜率与截距\r\nLine3_Mixed混合标题ABC123\n"
+                + "Line4_第四行\nLine5_第五行结尾TailMarker";
+
+        for (String title : List.of(elevenLineTitle, mixedMultilineTitle)) {
+            LessonSnapshotDTO snapshot = new LessonSnapshotDTO(
+                    "ver-ml", "proj-ml", "les-ml", 1, null,
+                    title,
+                    List.of("目标一：掌握基础概念", "目标二：完成课堂练习"),
+                    List.of(new LessonBlockDTO("b1", BlockType.INTRO, "第一行标题\n第二行标题", "导入内容 $x+1$。", null, List.of())),
+                    "/preview", "v1", Instant.now(), List.of(), List.of(), 45, "初二\n一班"
+            );
+
+            byte[] pptx = OfficeRenderer.render(snapshot, ExportFormat.PPTX);
+            assertValidPptxPackage(pptx);
+            try (var deck = new XMLSlideShow(new ByteArrayInputStream(pptx))) {
+                double pageHeight = deck.getPageSize().getHeight();
+                assertThat(deck.getSlides().size()).isGreaterThanOrEqualTo(3);
+
+                StringBuilder allText = new StringBuilder();
+                for (int i = 0; i < deck.getSlides().size(); i++) {
+                    XSLFSlide slide = deck.getSlides().get(i);
+                    for (XSLFShape shape : slide.getShapes()) {
+                        if (shape instanceof XSLFTextShape box) {
+                            allText.append(box.getText()).append('\n');
+                            // 任何文本框底部均不得超出幻灯片画布高度
+                            assertThat(box.getAnchor().getMaxY())
+                                    .as("slide %d shape text=%s", i + 1, box.getText())
+                                    .isLessThanOrEqualTo(pageHeight);
+                            // 封面标题框不得侵占页脚（y=504）
+                            if (i == 0 && box.getAnchor().getY() < 100) {
+                                assertThat(box.getAnchor().getMaxY())
+                                        .as("cover title box must not overlap footer")
+                                        .isLessThanOrEqualTo(500.0);
+                            }
+                            // 页脚与页眉必须严格单行（不得含换行符）
+                            if (box.getAnchor().getY() >= 500 || (i > 0 && box.getAnchor().getY() <= 30)) {
+                                assertThat(box.getText()).doesNotContain("\n").doesNotContain("\r");
+                            }
+                        }
+                    }
+                }
+                if (title.contains("TailMarker")) {
+                    assertThat(allText.toString()).contains("TailMarker");
+                }
+            }
+        }
     }
 }

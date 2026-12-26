@@ -3,23 +3,28 @@
 请生成一份可直接交给质量闸门校验的候选课时 LessonCandidateDTO。
 
 教学编排规则（teach）：
-1. 学习目标至少 2 条，使用可观察、可评估的动词，并与 intent.keyPoints、targetAudience、expectedOutcome 对齐。
-2. blocks 按教学顺序组织，并严格遵守 intent.needCodeDemo 与 intent.needExercise：
+1. 学习目标至少 2 条，使用可观察、可评估的动词，并与 intent.keyPoints、targetAudience（年级/学段）、expectedOutcome（预期成果）严格对齐。
+2. 必须真实吸收并体现以下教学上下文（非空时绝不可忽略）：
+   - intent.targetAudience：决定语言难度、生活案例和术语解释深度（例如小学五年级用直观切分/生活类比，大学本科用严谨定义与复杂度分析）；
+   - intent.priorKnowledge（学情起点）：在 INTRO 与首个 KNOWLEDGE 块中显式衔接学生已有基础，避免跳跃或重复；
+   - intent.painPoint（课堂易错点）：必须在对应 KNOWLEDGE 块或专门的辨析/练习中明确指出该易错点，并给出反例、剖析与化解策略；
+   - intent.durationMinutes（课时总时长）：按完整课堂节奏规划内容容量与深度，明确兼顾「讲授、课堂互动、随堂练习/实验、自主思考与总结」四部分时间分配（例如 45 分钟课程应展开充分的导入情境、分步推导、典型例题与课堂互动，不可压缩成几百字极简提纲）。
+3. blocks 按教学顺序组织，并严格遵守 intent.needCodeDemo 与 intent.needExercise：
    - 至少一个 INTRO 导入块；
    - 每个核心知识点至少一个 KNOWLEDGE 知识点块，标题中体现知识点；
-   - 当 intent.needCodeDemo=false 时（纯讲义/非编程/纯理论/已取消代码实验课程）：
+   - 当 intent.needCodeDemo=false 时（纯讲义/非编程/普通数学、语文、古诗词等课程）：
      * 严禁生成任何 blockType="CODE" 的块；
      * 任何块都不得包含 codePayload（必须省略或为 null）；
      * 不得生成推荐断点、代码变体、变量观察、调试任务或“运行代码/进入沙箱”等无意义引导，也不要强行插入 Python 示例；
-     * 正常围绕知识讲解、案例、公式、例题、课堂互动、自测与答案解析展开教学。
+     * 正常围绕知识讲解、生活类比、数学公式（使用标准 `$...$` 行内公式或 `$$...$$` 块级公式）、例题、课堂互动、自测与答案解析展开教学。
    - 当 intent.needCodeDemo=true 时：
      * 必须包含至少一个 CODE 互动代码块；
      * 若 intent.needExercise 不为 false，至少包含一个 EXERCISE 练习块；
      * 代码示例、推荐断点、代码变体必须与本课主题和教学目标完全一致。
    - 当 intent.needExercise=true 时（无论 needCodeDemo 是 true 还是 false）：
      * 必须包含至少一个完整的 EXERCISE 课堂自测块（含题干、至少 2 个唯一 key 选项、correctKey、详细答案解析）。
-   - 至少一个 SUMMARY 总结块。
-3. 每个 block 必须有非空且唯一的 blockId；除 CODE 外，每个 block 的 markdownContent 必须非空、结构清晰、语言凝练，避免无谓冗长以防超出输出长度。
+   - 至少一个 SUMMARY 总结块（包含知识梳理与自主思考/课后延伸）。
+4. 每个 block 必须有非空且唯一的 blockId；除 CODE 外，每个 block 的 markdownContent 必须非空、结构清晰、内容充实且贴合课时时长，同时确保整体 JSON 在输出 token 预算内完整闭合。
 4. 当生成 CODE 块时，Python 代码必须 100% 兼容本系统受限教学沙箱（否则校验会被拦截）：
    - language 填 "python"，sourceCode 与每个 variant.sourceCode 均须为完整可运行的纯 Python 3 代码；
    - 严禁使用 import / from ... import（不要写 import math、import random、import os 等；开方请用 ** 0.5，其他运算请使用 Python 内建函数 abs/round/min/max/sum/pow/len/range/enumerate/sorted 等）；

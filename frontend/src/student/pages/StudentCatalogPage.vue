@@ -1,7 +1,12 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { getStudentId, setStudentId, studentCourseApi, learningApi } from '../api/studentApi'
+import { isDemoAuthAllowed } from '../../api/authContext'
 import { navigateToCourse, navigateToTeacher } from '../kernel/studentRouter'
+import { useTheme } from '../../composables/useTheme'
+
+const { theme, toggleTheme } = useTheme()
+const demoAuthAllowed = isDemoAuthAllowed()
 
 const identity = ref(getStudentId())
 const draft = ref(identity.value)
@@ -69,6 +74,14 @@ async function restart(id) {
 function syncIdentity(event) {
   if (!event.key || event.key === 'studentId') void refresh()
 }
+function courseStatus(record) {
+  if (!record) return { label: '未开始', cta: '开始学习', tone: 'idle' }
+  if (record.state === 'COMPLETED' || record.progressPercent >= 100) {
+    return { label: '已完成', cta: '复习课程', tone: 'done' }
+  }
+  return { label: '学习中', cta: '继续学习', tone: 'active' }
+}
+
 onMounted(() => {
   void refresh()
   window.addEventListener('storage', syncIdentity)
@@ -83,13 +96,13 @@ onUnmounted(() => {
   <div class="catalog">
     <header>
       <h1>Teacher-AI · 学生智课学习空间</h1>
-      <form @submit.prevent="changeStudent(draft)">
-        <label for="student-id">当前学生 · {{ identity }}</label>
-        <input id="student-id" v-model.trim="draft" placeholder="输入自定义学号" required>
-        <button type="submit" :disabled="busy || !draft">切换</button>
-        <button v-for="id in ['student-demo-01', 'student-demo-02']" :key="id" type="button"
-          :aria-pressed="identity === id" :disabled="busy" @click="changeStudent(id)">{{ id }}</button>
+      <form v-if="demoAuthAllowed" @submit.prevent="changeStudent(draft)">
+        <label for="student-id">当前账号 · {{ identity || '未配置' }}</label>
+        <input id="student-id" v-model.trim="draft" placeholder="输入学号切换账号" required>
+        <button type="submit" :disabled="busy || !draft">切换账号</button>
       </form>
+      <span v-else class="identity-pill">正式身份认证模式</span>
+      <button type="button" @click="toggleTheme">{{ theme === 'dark' ? '浅色模式' : '深色模式' }}</button>
       <button type="button" @click="navigateToTeacher">返回教师备课工作台</button>
     </header>
     <main>
@@ -107,22 +120,25 @@ onUnmounted(() => {
       <div v-else class="grid">
         <article v-for="{ course, record } in filtered" :key="course.publicationId">
           <div>
-            <small>{{ course.subject }} · v{{ course.versionNo }}</small>
+            <div class="meta-row">
+              <small>{{ course.subject }} · v{{ course.versionNo }}</small>
+              <small class="status-pill" :data-tone="courseStatus(record).tone">{{ courseStatus(record).label }}</small>
+            </div>
             <h3>{{ course.courseTitle }}</h3>
             {{ course.segmentCount }} 段讲授 · 预计 {{ course.estimatedMinutes }} 分钟
-            <p v-if="course.allowCodeSandbox"><small>编程交互实验</small></p>
+            <p v-if="course.allowCodeSandbox"><small>含 Python 互动实验</small></p>
           </div>
           <div>
             <template v-if="record">
-              <p>上次学到 · {{ record.currentBookmark?.knowledgePoint || '课程开头' }}</p>
+              <p>上次学到 · 第 {{ (record.currentBookmark?.segmentIndex ?? 0) + 1 }} 节 {{ record.currentBookmark?.knowledgePoint || '课程开头' }}</p>
               <progress :aria-label="course.courseTitle + '进度'" :value="record.progressPercent" max="100" />
-              {{ record.progressPercent }}%
+              {{ record.progressPercent }}%（已完播 {{ record.completedSegmentIds?.length || 0 }}/{{ record.totalSegments || course.segmentCount }} 段）
             </template>
             <footer>
-              <button class="primary" @click="navigateToCourse(course.publicationId)">
-                {{ record ? '继续上次学习' : '开始学习' }}
+              <button class="primary" :disabled="busy" @click="navigateToCourse(course.publicationId)">
+                {{ courseStatus(record).cta }}
               </button>
-              <button v-if="record" @click="restart(course.publicationId)">重新开始</button>
+              <button v-if="record" :disabled="busy" @click="restart(course.publicationId)">重新开始</button>
             </footer>
           </div>
         </article>
@@ -141,8 +157,12 @@ h2, h3 { font-family: var(--font-serif); }
 h2 { font-size: 2rem; }
 h3 { font-size: 1.4rem; margin: 18px 0 10px; }
 button, input { min-block-size: 36px; max-width: 100%; padding: 6px 12px; border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--bg-surface); color: var(--text-primary); }
-button { cursor: pointer; }
-button[aria-pressed="true"], button:hover, small { color: var(--accent); background: var(--accent-soft); }
+button:enabled { cursor: pointer; }
+button:disabled { opacity: .6; cursor: not-allowed; }
+button[aria-pressed="true"], button:hover:enabled, small { color: var(--accent); background: var(--accent-soft); }
+.meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.status-pill[data-tone="done"] { background: #e8f5e9; color: #1b5e20; }
+.status-pill[data-tone="idle"] { background: var(--bg-subtle); color: var(--text-secondary); }
 small { border-radius: 16px; padding: 4px 10px; }
 button.primary { background: var(--accent); color: var(--accent-contrast); }
 nav label { margin-inline-start: auto; }

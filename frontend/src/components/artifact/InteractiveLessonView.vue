@@ -42,7 +42,7 @@
         <section v-if="model.outcomes.length" class="outcomes" aria-labelledby="outcomes-heading">
           <h2 id="outcomes-heading">学习目标</h2>
           <ul>
-            <li v-for="(outcome, index) in model.outcomes" :key="index">{{ outcome }}</li>
+            <li v-for="(outcome, index) in model.outcomes" :key="index" v-html="renderInlineMarkdown(outcome)" />
           </ul>
         </section>
 
@@ -68,14 +68,14 @@
                 :block="section" :project-id="projectId" :version-id="snapshot.versionId" />
 
               <div v-if="section.blockType === 'EXERCISE' && section.exercisePayload" class="quiz">
-                <h3>{{ section.exercisePayload.question }}</h3>
-                <p v-if="section.exercisePayload.triggerHint" class="quiz-hint">{{ section.exercisePayload.triggerHint }}</p>
+                <h3 v-html="renderInlineMarkdown(section.exercisePayload.question)" />
+                <p v-if="section.exercisePayload.triggerHint" class="quiz-hint" v-html="renderInlineMarkdown(section.exercisePayload.triggerHint)" />
                 <div class="quiz-options" role="group" :aria-label="section.exercisePayload.question">
                   <button v-for="option in section.exercisePayload.options" :key="option.key" type="button" class="quiz-option"
                     :aria-pressed="answers[section.id] === option.key"
                     :disabled="answers[section.id] != null" :class="optionClass(section, option)"
                     @click="answers[section.id] = option.key">
-                    <strong>{{ option.key }}</strong><span>{{ option.text }}</span>
+                    <strong>{{ option.key }}</strong><span v-html="renderInlineMarkdown(option.text)" />
                     <span class="quiz-mark" aria-hidden="true">{{ optionMark(section, option) }}</span>
                   </button>
                 </div>
@@ -83,7 +83,7 @@
                   <strong v-if="answers[section.id] != null">
                     {{ answers[section.id] === section.exercisePayload.correctKey ? '回答正确' : '回答有误' }}
                   </strong>
-                  <p>{{ section.exercisePayload.explanation }}</p>
+                  <p v-html="renderInlineMarkdown(section.exercisePayload.explanation)" />
                   <button type="button" class="lab-btn lab-controls" @click="delete answers[section.id]">重置重测</button>
                 </div>
               </div>
@@ -125,16 +125,16 @@
     <aside v-if="termPopover" :id="termTooltipId" class="term-tooltip" role="tooltip"
       :style="{ left: termPopover.left + 'px', top: termPopover.top + 'px' }">
       <strong>{{ termPopover.entry.term }}</strong>
-      <p>{{ termPopover.entry.formalDef }}</p>
-      <p v-if="termPopover.entry.plainAnalogy">{{ termPopover.entry.plainAnalogy }}</p>
+      <p v-html="renderInlineMarkdown(termPopover.entry.formalDef)" />
+      <p v-if="termPopover.entry.plainAnalogy" v-html="renderInlineMarkdown(termPopover.entry.plainAnalogy)" />
     </aside>
 
     <el-drawer v-model="glossaryOpen" title="名词笔记" size="min(420px, 92vw)">
       <dl class="glossary-list">
         <div v-for="entry in model.glossary" :key="entry.term">
           <dt>{{ entry.term }}</dt>
-          <dd>{{ entry.formalDef }}</dd>
-          <dd v-if="entry.plainAnalogy">{{ entry.plainAnalogy }}</dd>
+          <dd v-html="renderInlineMarkdown(entry.formalDef)" />
+          <dd v-if="entry.plainAnalogy" v-html="renderInlineMarkdown(entry.plainAnalogy)" />
         </div>
       </dl>
     </el-drawer>
@@ -157,7 +157,7 @@ import { usePresentation } from '../../composables/usePresentation'
 import { useRevisionGuard } from '../../composables/useRevisionGuard'
 import { buildLessonViewModel } from '../../kernel/lessonKernel'
 import { copyCode } from '../../utils/copyCode'
-import { renderMarkdown } from '../../utils/markdown'
+import { renderInlineMarkdown, renderMarkdown } from '../../utils/markdown'
 import InlineDebugLab from './InlineDebugLab.vue'
 
 const props = defineProps({

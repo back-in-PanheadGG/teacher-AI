@@ -246,4 +246,8 @@ watch(debugStdout, () => {
 .local-list .is-changed { box-shadow: inset 2px 0 var(--ide-accent); padding-inline-start: 5px; }
 .code-line.is-modified:not(.paused) { background: #493926; color: #ffe0a4; }
 .placeholder { margin: 0; padding: 12px; color: var(--ide-muted); font-size: 12px; }
+@media (max-width: 720px) {
+  .inspectors { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .inspector { min-height: 120px; max-height: 180px; }
+}
 </style>

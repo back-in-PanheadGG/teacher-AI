@@ -228,12 +228,18 @@ class ArchitectureGuardrailTest {
     @Test
     void mockSandboxEnforcesPublicationAndSessionOwnership() {
         var sandbox = applicationContext.getBean(MockCodeSandboxController.class);
+        var lectures = applicationContext.getBean(CourseLectureService.class);
+        var demo = lectures.listPublishedCourses().stream()
+                .filter(c -> "proj-demo-001".equals(c.projectId()))
+                .findFirst()
+                .orElseThrow();
         var alice = new ActorContext("a", UserRole.STUDENT, null, "a", null, null, false);
         var step = new DebugCommandRequest(DebugCommandType.STEP, List.of());
         try {
             ActorContextHolder.set(alice);
             assertForbidden(() -> sandbox.createSession(new CreateCodeSessionRequest("unpublished", null, "x=1", "python")));
-            String id = sandbox.createSession(new CreateCodeSessionRequest(null, null, "x=1", "python")).data().sessionId();
+            assertForbidden(() -> sandbox.createSession(new CreateCodeSessionRequest(null, null, "x=1", "python")));
+            String id = sandbox.createSession(new CreateCodeSessionRequest(demo.versionId(), null, "x=1", "python")).data().sessionId();
             ActorContextHolder.set(new ActorContext("b", UserRole.STUDENT, null, "b", null, null, false));
             assertForbidden(() -> sandbox.streamEvents(id));
             assertForbidden(() -> sandbox.sendCommand(id, step));

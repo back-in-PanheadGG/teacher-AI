@@ -4,7 +4,9 @@ import com.teacherai.contract.common.BusinessException;
 import com.teacherai.contract.common.ErrorCode;
 import com.teacherai.contract.knowledge.EvidenceChunkDTO;
 import com.teacherai.contract.knowledge.KnowledgeRetrievalService;
+import com.teacherai.contract.learning.LearningSessionQueryService.LearningSessionSnapshotDTO;
 import com.teacherai.contract.lecture.CoursePublicationDTO;
+import com.teacherai.contract.lecture.LectureScriptDTO;
 import com.teacherai.contract.lecture.PublishedCourseQueryService;
 import com.teacherai.contract.lesson.LessonBlockDTO;
 import com.teacherai.contract.lesson.LessonSnapshotDTO;
@@ -33,7 +35,7 @@ public class QaContextAssembler {
     private static final String INSUFFICIENT = "当前课程资料及知识库证据不足，以下回答结合通用教学原理给出，请以教材与教师讲解为准（无伪造来源引用）。";
     private static final String LESSON_ONLY = "回答基于当前已发布课件内容，未检索到额外扩展资料切片。";
     private static final double MIN_SCORE = 0.2;
-    private static final Pattern TERM = Pattern.compile("[a-z_][a-z_0-9]*|(?=(\\p{IsHan}{2}))");
+    private static final Pattern TERM = Pattern.compile("\\d+(?:/\\d+)?|[a-z_][a-z_0-9]*|(?=(\\p{IsHan}{2}))");
     private static final Pattern FILLER = Pattern.compile(
             "为什么|是什么|怎么|如何|什么|请问|请解释|解释|一下|这个|这里|当前|代码|举例|能否|可以|讲解|例子|的|了|吗"
                     + "|(?<![a-z_0-9])(what|why|how|is|are|the|a|an|does|do|can|you|explain|in|of|to)(?![a-z_0-9])");
@@ -60,6 +62,12 @@ public class QaContextAssembler {
     }
 
     public AssembledQaContext assemble(QaAskRequest req, List<QaTurnDTO> recentTurns) {
+        return assemble(req, recentTurns, null);
+    }
+
+    public AssembledQaContext assemble(QaAskRequest req,
+                                       List<QaTurnDTO> recentTurns,
+                                       LearningSessionSnapshotDTO learningSession) {
         if (!StringUtils.hasText(req.publicationId())) {
             throw new BusinessException(ErrorCode.COURSE_NOT_PUBLISHED);
         }
@@ -70,11 +78,86 @@ public class QaContextAssembler {
                 .filter(s -> Objects.equals(pub.versionId(), s.versionId()) && Objects.equals(pub.projectId(), s.projectId()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.VERSION_NOT_FOUND));
         var anchor = req.anchor();
-        String point = anchor == null ? null : anchor.knowledgePoint();
-        var block = selectBlock(snapshot.blocks(), anchor == null ? null : anchor.blockId(), point);
-        if (!StringUtils.hasText(point)) {
-            point = block.title();
+
+        // 从服务端学习会话与真实课程快照推导可信目标块、分段索引与知识点，拒绝客户端单方面篡改上下文
+        String trustedBlockId = null;
+        String trustedKnowledgePoint = null;
+        Integer trustedSegmentIndex = null;
+        if (learningSession != null) {
+            boolean hasLockedAnchor = StringUtils.hasText(learningSession.resumeAnchorBlockId());
+            trustedBlockId = hasLockedAnchor ? learningSession.resumeAnchorBlockId() : learningSession.currentBlockId();
+            trustedKnowledgePoint = hasLockedAnchor
+                    ? learningSession.resumeAnchorKnowledgePoint()
+                    : learningSession.currentKnowledgePoint();
+            trustedSegmentIndex = hasLockedAnchor
+                    ? learningSession.resumeAnchorSegmentIndex()
+                    : learningSession.currentSegmentIndex();
         }
+
+        String requestedBlockId = anchor == null ? null : anchor.blockId();
+        if (StringUtils.hasText(trustedBlockId) && StringUtils.hasText(requestedBlockId)
+                && !Objects.equals(trustedBlockId, requestedBlockId)) {
+            throw new BusinessException(ErrorCode.VERSION_CONFLICT, "答疑请求的课件块与当前学习进度锚点不一致");
+        }
+        String effectiveBlockId = StringUtils.hasText(trustedBlockId) ? trustedBlockId : requestedBlockId;
+        String requestedPoint = anchor == null ? null : anchor.knowledgePoint();
+        var block = selectBlock(snapshot.blocks(), effectiveBlockId,
+                StringUtils.hasText(trustedKnowledgePoint) ? trustedKnowledgePoint : requestedPoint);
+
+        // 若提供了 segmentIndex，校验其与真实讲授脚本和目标块的一致性
+        LectureScriptDTO.LectureSegmentDTO matchedSegment = null;
+        if (learningSession != null && StringUtils.hasText(learningSession.scriptId())) {
+            var scriptOpt = courses.findScript(learningSession.scriptId());
+            if (scriptOpt.isPresent() && scriptOpt.get().segments() != null && !scriptOpt.get().segments().isEmpty()) {
+                var segments = scriptOpt.get().segments();
+                if (anchor != null && anchor.segmentIndex() < 0) {
+                    throw new BusinessException(ErrorCode.VERSION_CONFLICT, "答疑请求的讲授分段索引非法");
+                }
+                boolean anchorHasExplicitSeg = anchor != null
+                        && (anchor.segmentIndex() > 0 || StringUtils.hasText(anchor.blockId()));
+                Integer segIdx = anchorHasExplicitSeg
+                        ? Integer.valueOf(anchor.segmentIndex())
+                        : trustedSegmentIndex;
+                if (segIdx != null) {
+                    if (segIdx < 0 || segIdx >= segments.size()) {
+                        throw new BusinessException(ErrorCode.VERSION_CONFLICT, "答疑请求的讲授分段索引越界");
+                    }
+                    if (trustedSegmentIndex != null && !Objects.equals(segIdx, trustedSegmentIndex)) {
+                        throw new BusinessException(ErrorCode.VERSION_CONFLICT, "答疑请求的讲授分段索引与当前学习位置不一致");
+                    }
+                    matchedSegment = segments.get(segIdx);
+                    if (StringUtils.hasText(matchedSegment.blockId())
+                            && !Objects.equals(matchedSegment.blockId(), block.blockId())) {
+                        throw new BusinessException(ErrorCode.VERSION_CONFLICT, "答疑请求的讲授分段与课件块不匹配");
+                    }
+                } else {
+                    // 兼容旧版 12 参 LearningSessionSnapshotDTO（无分段索引且请求无显式锚点）：
+                    // 通过已校验的 blockId 定位对应讲授分段，绝不触发自动拆箱 NPE
+                    matchedSegment = segments.stream()
+                            .filter(s -> s != null && Objects.equals(s.blockId(), block.blockId()))
+                            .findFirst()
+                            .orElse(null);
+                }
+            }
+        }
+
+        // 推导服务端可信知识点，若客户端传入明显冲突的伪造知识点则拒绝
+        String derivedPoint = StringUtils.hasText(trustedKnowledgePoint)
+                ? trustedKnowledgePoint
+                : (matchedSegment != null && StringUtils.hasText(matchedSegment.knowledgePoint())
+                        ? matchedSegment.knowledgePoint()
+                        : block.title());
+        if (learningSession != null && StringUtils.hasText(requestedPoint)) {
+            boolean matchesTrusted = matchesAnyKnowledgePoint(requestedPoint,
+                    trustedKnowledgePoint,
+                    matchedSegment == null ? null : matchedSegment.knowledgePoint(),
+                    block.title(),
+                    block.sectionLabel());
+            if (!matchesTrusted) {
+                throw new BusinessException(ErrorCode.VERSION_CONFLICT, "答疑请求的知识点与当前学习进度或真实课件内容不一致");
+            }
+        }
+        String point = StringUtils.hasText(derivedPoint) ? derivedPoint : block.title();
         String code = block.codePayload() == null ? "" : text(block.codePayload().sourceCode());
         String body = text(block.markdownContent()) + "\n" + code;
         var terms = terms(req.question());
@@ -82,7 +165,7 @@ public class QaContextAssembler {
             terms = terms(text(point));
         }
         var citations = new ArrayList<QaCitationDTO>();
-        for (var chunk : search(pub.projectId(), buildSearchQuery(req, block))) {
+        for (var chunk : search(pub.projectId(), buildSearchQuery(req, block, point))) {
             if (chunk == null || !StringUtils.hasText(chunk.chunkId()) || !StringUtils.hasText(chunk.content())
                     || !Double.isFinite(chunk.score()) || chunk.score() < MIN_SCORE) {
                 continue;
@@ -142,9 +225,22 @@ public class QaContextAssembler {
         return blocks.getFirst();
     }
 
-    private String buildSearchQuery(QaAskRequest req, LessonBlockDTO block) {
-        return req.question() + "\n" + text(block.title()) + "\n"
-                + (req.anchor() == null ? "" : text(req.anchor().knowledgePoint()));
+    private static boolean matchesAnyKnowledgePoint(String requested, String... trustedCandidates) {
+        String reqNorm = requested.trim();
+        for (String candidate : trustedCandidates) {
+            if (!StringUtils.hasText(candidate)) {
+                continue;
+            }
+            String candNorm = candidate.trim();
+            if (candNorm.equalsIgnoreCase(reqNorm) || candNorm.contains(reqNorm) || reqNorm.contains(candNorm)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String buildSearchQuery(QaAskRequest req, LessonBlockDTO block, String trustedPoint) {
+        return req.question() + "\n" + text(block.title()) + "\n" + text(trustedPoint);
     }
 
     private List<EvidenceChunkDTO> search(String project, String query) {

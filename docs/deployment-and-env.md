@@ -6,7 +6,7 @@
 - **Apache Maven 3.9+**、`mvn -v`
 - **Node.js 24.12+ & npm**、`node -v && npm -v`
 - **Python 3.10+**（可选：启用 Block 5 真实受限 Python 断点沙箱及运行 A12 评测脚本）
-- **MySQL 8.0+**（可选：本地默认零依赖内置 H2 MySQL 兼容内存库；生产持久化请切 MySQL 8.0）
+- **MySQL 8.0+ / Docker Compose**（正式生产持久化必需；本地快速持久化可使用 `persist` 文件型 H2 Profile）
 
 ## 二、数据库迁移脚本执行顺序（MySQL 8.0）
 
@@ -32,24 +32,29 @@ USE teacher_ai;
 
 ## 三、环境变量与本地私有配置
 
-请参考根目录 `.env.example` 与 `backend/app-bootstrap/src/main/resources/application-local.yml.example`（`application-local.yml` 已被 `.gitignore` 忽略，严禁将真实 API Key 入库）：
+请参考根目录 `.env.example` 与 `backend/app-bootstrap/src/main/resources/application-local.yml.example`（`.env` 与 `application-local.yml` 已被 `.gitignore` 忽略，严禁将真实 API Key 或数据库口令入库）：
+
+> **重要区别**：根目录 `.env` 文件会被 **Docker Compose** 自动读取，但 **Spring Boot Java 进程不会自动加载 `.env`**！启动 Spring Boot 前必须在当前终端会话注入进程环境变量，或使用私有 `application-local.yml`。
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `AI_BASE_URL` | `https://api.deepseek.com/v1` | DeepSeek 官方 OpenAI 兼容网关 |
-| `AI_API_KEY` | 空 | DeepSeek API 密钥（与 `--teacherai.mock.block1-ai=false --app.ai.mock=false` 配合启用真模型） |
+| `AI_BASE_URL` | `https://api.deepseek.com/v1` | DeepSeek 官方 OpenAI 兼容网关（自动兼容宿主机 `LLM_B_BASE_URL`） |
+| `AI_API_KEY` | 空 | DeepSeek API 密钥（自动回退读取宿主机 `LLM_B_API_KEY`；`prod` Profile 必填且禁止占位符） |
 | `AI_CHAT_MODEL` | `deepseek-chat` | 默认对话、脚本生成与流式答疑模型 |
 | `AI_EMBEDDING_PROVIDER` | `auto` | 无外接向量网关时自动启用本地 256 维双语确定性向量引擎 |
-| `TTS_PROVIDER` | `auto` | `auto` / `openai-compatible` / `azure` / `disabled`；未配置密钥时诚实降级为浏览器 Web Speech API |
-| `TTS_BASE_URL` / `TTS_API_KEY` / `TTS_MODEL` / `TTS_VOICE` | 空 | OpenAI 兼容语音合成网关配置（支持 OpenAI、CosyVoice、FishSpeech 等） |
-| `AZURE_TTS_REGION` / `AZURE_TTS_KEY` | 空 | Azure 中文神经语音配置（推荐音色 `zh-CN-XiaoxiaoNeural`） |
-| `DEFAULT_STUDENT_ID` | `student-demo-01` | 开发模式下默认学生身份 |
+| `ASR_PROVIDER` / `ASR_BASE_URL` / `ASR_API_KEY` / `ASR_MODEL` | `auto` / 空 / 空 / `whisper-1` | 独立语音转写网关（与 DeepSeek 对话完全解耦；非本地地址缺少 `ASR_API_KEY` 时报告不可用） |
+| `TTS_PROVIDER` | `auto` | `auto` / `openai-compatible` / `azure` / `disabled`；本阶段设为 `disabled` 启用浏览器原生 Web Speech API |
+| `MYSQL_BIND_ADDR` / `MYSQL_PORT` | `127.0.0.1` / `3306` | Docker MySQL 监听地址与端口（默认仅绑定本机回环地址，防止公网暴露） |
+| `MYSQL_ROOT_PASSWORD` / `MYSQL_DATABASE` | 无默认 / `teacher_ai` | Docker MySQL 8.0 初始化必填 root 强口令（缺失时 Compose 直接报错拒绝启动） |
+| `SPRING_DATASOURCE_URL` / `USERNAME` / `PASSWORD` | 见 Profile | Docker Compose 与 Spring Boot **共用** `SPRING_DATASOURCE_USERNAME` 与 `SPRING_DATASOURCE_PASSWORD`，严禁使用公开默认弱口令 |
+| `AUTH_MODE` | `demo`（`prod` 默认 `signed`） | `demo`（仅开发演示）/ `signed`（HMAC-SHA256 签名令牌或泛雅签名）/ `trusted-gateway`（可信反向代理网关） |
+| `AUTH_SIGNING_SECRET` / `FANYA_SIGNING_SECRET` | 空 | `signed` 模式必填（≥16 位随机强密钥），用于校验 Bearer `v1.*` 签名令牌与泛雅 HMAC-SHA256 签名 |
+| `TRUSTED_GATEWAY_SECRET` / `TRUSTED_GATEWAY_IPS` | 空 | `trusted-gateway` 模式必填（≥16 位网关共享密钥与可选来源 IP 白名单）；网关必须清洗客户端伪造的身份头并阻断外部直连后端端口 |
 | `FANYA_ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | 允许嵌入泛雅平台 iframe 与跨域请求的来源白名单（逗号分隔） |
-| `FANYA_SIGNING_SECRET` | 空 | 泛雅平台 HMAC-SHA256 身份验签密钥（生产建议开启） |
 
 ## 四、启动与使用方式
 
-### 方式 1：一键演示启动（H2 + 真实资料解析 + 开箱可听演示课）
+### 方式 1：一键演示启动（本地开发演示模式）
 
 ```powershell
 cd frontend
@@ -57,45 +62,71 @@ npm ci
 npm run demo
 ```
 
-启动后自动打印前端与后端地址（默认前端 `http://127.0.0.1:15174`、后端 `http://127.0.0.1:18082`）：
-- **教师备课工作台**：`http://127.0.0.1:15174/#/teacher`
-- **学生选课门户**：`http://127.0.0.1:15174/#/student`
-- **泛雅嵌入示例**：`http://127.0.0.1:15174/#/embed/fanya/{publicationId}?fanyaUserId=fy-stu-01&fanyaCourseId=fy-course-01`
-
-### 方式 2：正式全链路启动（关闭 Block 2/3/4/5 Mock + 可选真 DeepSeek 与 TTS）
+### 方式 2：本地文件持久化启动（无需 Docker/MySQL，重启后数据保留）
 
 ```powershell
-# 1. 构建后端可执行包
-cd backend
-mvn -B package
-
-# 2. 启动后端（如已配置 $env:AI_API_KEY，可将 block1-ai 与 app.ai.mock 也设为 false）
-java -jar app-bootstrap/target/app-bootstrap-0.0.1-SNAPSHOT.jar `
-  --server.address=127.0.0.1 `
-  --server.port=8080 `
-  --teacherai.mock.block2-rag=false `
-  --teacherai.mock.block3-chat=false `
-  --teacherai.mock.block4-lesson=false `
-  --teacherai.mock.block5-runtime=false
-
-# 3. 启动前端开发服务（或使用 frontend/dist 静态部署）
-cd ../frontend
-npm run dev
+mvn -f backend/pom.xml -B package -DskipTests
+$env:TTS_PROVIDER = "disabled"
+# 如需接入真实 DeepSeek，请注入 $env:AI_API_KEY；若仅本地离线验证，可附加 --app.ai.mock=true --teacherai.mock.block1-ai=true
+java -jar backend/app-bootstrap/target/app-bootstrap-0.0.1-SNAPSHOT.jar --spring.profiles.active=persist
 ```
 
-访问 `http://localhost:5173`（Swagger 聚合接口文档：`http://localhost:8080/swagger-ui.html`）。
+### 方式 3：正式生产持久化部署（Docker MySQL 8.0 + `--spring.profiles.active=prod`）
+
+> **首次空卷初始化 vs 已有数据卷**：
+> - `docker-entrypoint-initdb.d`（即 `docs/sql/01_sys.sql` ~ `08_learn.sql`）和 `MYSQL_PASSWORD` **仅在数据卷为空的首次初始化时执行**；
+> - 若已有旧数据卷，更改环境变量不会自动修改旧库密码，须在 MySQL 中执行 `ALTER USER 'teacher_ai'@'%' IDENTIFIED BY '<new_password>'; FLUSH PRIVILEGES;` 进行轮换；
+> - 严禁随意删除生产数据卷（`docker compose down -v` 会清空持久化数据）。
+
+在 **Windows PowerShell** 中先统一设置环境变量，再启动 Docker MySQL 与后端：
+
+```powershell
+# 1. 先在当前会话注入统一凭据（也可同步写入本地未跟踪的 .env 供 Docker Compose 读取）
+$env:MYSQL_BIND_ADDR = "127.0.0.1"
+$env:MYSQL_PORT = "3306"
+$env:MYSQL_DATABASE = "teacher_ai"
+$env:MYSQL_ROOT_PASSWORD = "<请替换为至少16位随机强口令>"
+$env:SPRING_DATASOURCE_USERNAME = "teacher_ai"
+$env:SPRING_DATASOURCE_PASSWORD = "<请替换为至少16位随机强口令>"
+$env:SPRING_DATASOURCE_URL = "jdbc:mysql://127.0.0.1:3306/teacher_ai?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true"
+$env:JPA_DDL_AUTO = "validate"
+
+# 2. 校验 Compose 配置并启动持久化 MySQL 8.0（首次空卷自动按序执行 01_sys.sql ~ 08_learn.sql）
+docker compose config --quiet
+docker compose up -d mysql
+docker compose ps
+
+# 3. 配置大模型、语音降级与正式身份签名密钥（严禁泄露或提交）
+$env:AI_BASE_URL = "https://api.deepseek.com/v1"
+$env:AI_API_KEY = "<请替换为真实 DeepSeek API Key>"
+$env:TTS_PROVIDER = "disabled"
+$env:AUTH_MODE = "signed"
+$env:AUTH_SIGNING_SECRET = "<请替换为至少32位随机签名密钥>"
+$env:FANYA_SIGNING_SECRET = "<请替换为至少32位泛雅平台签名密钥>"
+
+# 4. 启动后端正式生产包（StartupConfigValidator 会自动校验非内存库、无 Mock、强密钥与身份模式）
+java -jar backend/app-bootstrap/target/app-bootstrap-0.0.1-SNAPSHOT.jar --spring.profiles.active=prod
+```
+
+若使用 `AUTH_MODE=trusted-gateway` 部署，反向代理（Nginx / 校园认证网关）必须满足：
+1. 后端端口仅监听 `127.0.0.1` 或内网安全组，**禁止客户端绕过网关直连后端**；
+2. 代理层先清除客户端传入的 `X-Gateway-Auth`、`X-Auth-User`、`X-Auth-Role`、`X-Teacher-Id`、`X-Student-Id`、`X-Role`、`X-Fanya-*`；
+3. 由网关鉴权后统一注入 `X-Gateway-Auth: $TRUSTED_GATEWAY_SECRET`、`X-Auth-User`、`X-Auth-Role`。
+
+### 服务健康与可用性探活
+
+- `GET /api/system/health`：免鉴权探活端点，检查数据库连接（区分持久化/内存库）、存储目录可写性、AI/TTS/ASR 配置、认证模式及 Mock 状态。
+- `GET /api/audio/status`：查询独立云端 ASR 语音转写配置与可用状态（与实际调用共享校验逻辑）。
+- `GET /api/tts/status`：查询云端 TTS 配置、实时可用性与降级原因。
 
 ## 五、测试与 A12 指标复现命令
 
 ```powershell
-# 后端 11 模块全部单测 + 架构守卫 + 10 场景端到端集成测试
+# 后端全量单测 + 架构守卫 + 交付验收集成测试
 mvn -f backend/pom.xml -B test
 
 # 前端全部单元测试 + Vite 生产构建
 cd frontend
-npm run test
+npm test
 npm run build
-
-# A12 官方指标实测（105 份多学科课件解析 + 知识点识别 + 答疑延迟 + 12 人并发）
-python eval/a12-benchmark/run_a12_benchmark.py --base-url http://127.0.0.1:18086 --users 12
 ```

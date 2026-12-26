@@ -10,9 +10,11 @@ import com.teacherai.contract.lesson.LessonSnapshotDTO;
 import com.teacherai.contract.lesson.LessonVersionSummaryDTO;
 import com.teacherai.contract.lesson.VersionCommitResultDTO;
 import jakarta.validation.Valid;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import java.nio.charset.StandardCharsets;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -85,6 +87,13 @@ public class LessonController {
         return ApiResponse.ok(lessonService.applyPatch(versionId, req));
     }
 
+    @PostMapping("/versions/{versionId}/restore")
+    public ApiResponse<VersionCommitResultDTO> restoreVersion(@PathVariable String versionId) {
+        LessonSnapshotDTO target = lessonService.getVersion(versionId);
+        projectOwnershipChecker.requireOwnedProject(target.projectId());
+        return ApiResponse.ok(lessonService.restoreVersion(versionId));
+    }
+
     @PostMapping("/versions/{versionId}/exports")
     public CompletableFuture<ApiResponse<LessonExportResponse>> exportVersion(
             @PathVariable String versionId,
@@ -103,8 +112,14 @@ public class LessonController {
     public ResponseEntity<byte[]> downloadExport(@PathVariable String exportId) {
         LessonService.ExportArtifact artifact = lessonService.getExportArtifact(exportId);
         projectOwnershipChecker.requireOwnedProject(artifact.projectId());
+        boolean ascii = StandardCharsets.US_ASCII.newEncoder().canEncode(artifact.fileName());
+        String contentDisposition = (ascii
+                ? ContentDisposition.attachment().filename(artifact.fileName())
+                : ContentDisposition.attachment().filename(artifact.fileName(), StandardCharsets.UTF_8))
+                .build()
+                .toString();
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + artifact.fileName() + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition)
                 .contentType(MediaType.parseMediaType(artifact.contentType()))
                 .body(artifact.bytes());
     }

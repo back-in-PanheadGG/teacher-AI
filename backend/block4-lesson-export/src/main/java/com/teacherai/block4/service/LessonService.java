@@ -180,7 +180,7 @@ public abstract class LessonService implements LessonVersionService, LessonCodeQ
         }
 
         LessonCandidateDTO nextCandidate = new LessonCandidateDTO(
-                base.title(), base.learningObjectives(), null, null, updatedBlocks
+                base.title(), base.learningObjectives(), base.targetAudience(), base.durationMinutes(), updatedBlocks
         );
         latest = latest(base.projectId());
         if (!latest.versionId().equals(versionId)) {
@@ -194,6 +194,20 @@ public abstract class LessonService implements LessonVersionService, LessonCodeQ
             note.append(" · 复核提示：").append(consistencyNote);
         }
         return commitSnapshot(base.projectId(), nextCandidate, note.toString(), base);
+    }
+
+    /** 回滚/撤销到指定历史版本：基于不可变历史快照创建一个全新最新版本，绝不篡改已发布历史版本。 */
+    public VersionCommitResultDTO restoreVersion(String targetVersionId) {
+        LessonSnapshotDTO target = getVersion(targetVersionId);
+        LessonSnapshotDTO latest = latest(target.projectId());
+        LessonCandidateDTO candidate = new LessonCandidateDTO(
+                target.title(),
+                target.learningObjectives(),
+                target.targetAudience(),
+                target.durationMinutes(),
+                target.blocks()
+        );
+        return commitSnapshot(target.projectId(), candidate, "回滚恢复至 v" + target.versionNo(), latest);
     }
 
     public String renderPreviewHtml(String versionId) {
@@ -280,7 +294,9 @@ public abstract class LessonService implements LessonVersionService, LessonCodeQ
                 commitNote == null ? "提交新版本 v" + nextNo : commitNote,
                 now,
                 glossary,
-                qualityGate
+                qualityGate,
+                candidate.durationMinutes(),
+                candidate.targetAudience()
         );
         store(snapshot);
 

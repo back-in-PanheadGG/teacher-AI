@@ -31,7 +31,8 @@ public class StudentQaController {
         return ApiResponse.ok(service.ask(request));
     }
 
-    @PostMapping(value = "/ask/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = "/ask/stream",
+            produces = {MediaType.TEXT_EVENT_STREAM_VALUE, MediaType.APPLICATION_JSON_VALUE})
     public SseEmitter askStream(@RequestBody QaAskRequest request) {
         return service.askStream(request);
     }

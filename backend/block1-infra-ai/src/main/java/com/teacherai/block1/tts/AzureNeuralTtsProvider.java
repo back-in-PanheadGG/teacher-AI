@@ -48,18 +48,14 @@ public class AzureNeuralTtsProvider implements TtsProvider {
         String ssml = "<speak version='1.0' xml:lang='zh-CN'><voice name='" + escape(voice)
                 + "'><prosody rate='" + request.normalizedSpeed() + "'>" + escape(request.text())
                 + "</prosody></voice></speak>";
-        try {
-            byte[] bytes = client.post()
-                    .uri("https://{region}.tts.speech.microsoft.com/cognitiveservices/v1", properties.getAzureRegion())
-                    .header("Ocp-Apim-Subscription-Key", properties.getAzureKey())
-                    .header("X-Microsoft-OutputFormat", "audio-24khz-48kbitrate-mono-mp3")
-                    .contentType(MediaType.parseMediaType("application/ssml+xml"))
-                    .body(ssml.getBytes(StandardCharsets.UTF_8))
-                    .retrieve().body(byte[].class);
-            return TtsAudio.result(bytes, providerId(), request, voice, "mp3", null, false);
-        } catch (RuntimeException ex) {
-            throw TtsAudio.unavailable();
-        }
+        byte[] bytes = TtsAudio.executeWithRetry(() -> client.post()
+                .uri("https://{region}.tts.speech.microsoft.com/cognitiveservices/v1", properties.getAzureRegion())
+                .header("Ocp-Apim-Subscription-Key", properties.getAzureKey())
+                .header("X-Microsoft-OutputFormat", "audio-24khz-48kbitrate-mono-mp3")
+                .contentType(MediaType.parseMediaType("application/ssml+xml"))
+                .body(ssml.getBytes(StandardCharsets.UTF_8))
+                .retrieve().body(byte[].class));
+        return TtsAudio.result(bytes, providerId(), request, voice, "mp3", null, false);
     }
 
     private static String escape(String input) {

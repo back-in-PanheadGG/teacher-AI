@@ -133,8 +133,11 @@ public class MockCodeSandboxController {
     public ApiResponse<CodeSessionDTO> createSession(@RequestBody CreateCodeSessionRequest req) {
         Owner owner = currentOwner();
         String versionId = req == null ? null : req.versionId();
-        if (owner.student() && versionId != null && courses != null) {
-            var query = courses.getIfAvailable();
+        if (owner.student()) {
+            if (versionId == null || versionId.isBlank()) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "学生端必须绑定已发布的编程课程版本才能使用代码沙箱");
+            }
+            var query = courses == null ? null : courses.getIfAvailable();
             if (query != null && !query.isCodeSandboxAllowedForPublishedVersion(versionId)) {
                 throw new BusinessException(ErrorCode.FORBIDDEN);
             }

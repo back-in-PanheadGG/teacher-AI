@@ -5,6 +5,7 @@ import com.teacherai.contract.model.TranscriptResultDTO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -21,6 +22,12 @@ public class AudioController {
 
     public AudioController(AudioTranscribeService audioTranscribeService) {
         this.audioTranscribeService = audioTranscribeService;
+    }
+
+    @Operation(summary = "查询云端语音转写（ASR）服务配置与可用状态")
+    @GetMapping("/status")
+    public ApiResponse<AudioTranscribeService.AsrCapabilityDTO> status() {
+        return ApiResponse.ok(audioTranscribeService.getCapability());
     }
 
     @Operation(summary = "上传音频片段（mp3/wav/webm）转写为纯文本")

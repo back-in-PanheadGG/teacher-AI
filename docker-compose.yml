@@ -1,0 +1,28 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: teacher-ai-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先配置强口令 MYSQL_ROOT_PASSWORD（严禁使用默认弱口令）}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-teacher_ai}
+      MYSQL_USER: ${SPRING_DATASOURCE_USERNAME:-teacher_ai}
+      MYSQL_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?请先配置强口令 SPRING_DATASOURCE_PASSWORD（与后端应用保持一致）}
+      TZ: Asia/Shanghai
+    ports:
+      - "${MYSQL_BIND_ADDR:-127.0.0.1}:${MYSQL_PORT:-3306}:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    volumes:
+      - teacher_ai_mysql_data:/var/lib/mysql
+      - ./docs/sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  teacher_ai_mysql_data:

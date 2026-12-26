@@ -33,7 +33,8 @@ public class TaskController {
     }
 
     @Operation(summary = "建立项目级 SSE 事件订阅流（推送 task_update 与 25s ping 心跳）")
-    @GetMapping(value = "/projects/{projectId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @GetMapping(value = "/projects/{projectId}/events",
+            produces = {MediaType.TEXT_EVENT_STREAM_VALUE, MediaType.APPLICATION_JSON_VALUE})
     public SseEmitter subscribeProjectEvents(@PathVariable String projectId) {
         projectOwnershipChecker.requireOwnedProject(projectId);
         return sseHub.subscribe(projectId);

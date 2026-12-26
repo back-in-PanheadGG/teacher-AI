@@ -1,10 +1,8 @@
 <template>
-  <StudentCatalogPage v-if="route.name === 'student-catalog'"
-    @go-teacher="navigateToTeacher" @open-course="navigateToCourse" />
+  <StudentCatalogPage v-if="route.name === 'student-catalog'" />
   <StudentClassroomPage v-else-if="route.name === 'student-classroom' || route.name === 'fanya-embed'"
     :publication-id="route.publicationId" :embedded="route.embedded"
-    :fanya-user-id="route.fanyaUserId" :fanya-course-id="route.fanyaCourseId"
-    @back-catalog="navigateToStudentCatalog" @go-teacher="navigateToTeacher" />
+    :fanya-user-id="route.fanyaUserId" :fanya-course-id="route.fanyaCourseId" />
   <div v-else class="agent-workspace" @keydown.esc="closeOverlay">
     <button
       v-if="overlayOpen"
@@ -153,12 +151,13 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useAppRoute, navigateToStudentCatalog, navigateToTeacher, navigateToCourse } from './student/kernel/studentRouter'
 import { ElMessage } from 'element-plus'
 import { Close, Menu } from '@element-plus/icons-vue'
 import { workspaceState, mergeTasks } from './kernel/workspaceState'
 import { buildProjectEventsUrl, getTeacherId, taskApi, materialApi, projectApi, systemApi } from './api/endpoints'
+import { AUTH_STORAGE_DEGRADED_WARNING, buildTeacherAuthHeaders, isAuthStorageDegraded, onAuthStorageDegraded } from './api/authContext'
 import AgentSidebar from './components/AgentSidebar.vue'
 import AgentChatPane from './components/AgentChatPane.vue'
 import ArtifactCanvasPane from './components/ArtifactCanvasPane.vue'
@@ -214,6 +213,24 @@ const renderedCanvasWidth = computed(() => clampCanvasWidth(workAreaWidth.value 
 const resizing = ref(false)
 let resizeStart = null
 let materialRequest = 0
+let taskSyncInFlightProjectId = null
+let storageWarningShown = false
+
+function warnAuthStorageDegraded(message = AUTH_STORAGE_DEGRADED_WARNING) {
+  if (storageWarningShown) return
+  storageWarningShown = true
+  ElMessage.warning(message)
+}
+
+const stopAuthStorageWatch = onAuthStorageDegraded((message) => {
+  warnAuthStorageDegraded(message)
+})
+if (isAuthStorageDegraded()) {
+  warnAuthStorageDegraded()
+}
+onBeforeUnmount(() => {
+  stopAuthStorageWatch()
+})
 
 const createDialogVisible = ref(false)
 const creatingProject = ref(false)
@@ -297,6 +314,27 @@ function openArtifactMode(mode) {
   canvasVisible.value = true
 }
 
+async function syncProjectTasks(projectId) {
+  if (!projectId || currentProjectId.value !== projectId || taskSyncInFlightProjectId === projectId) return
+  taskSyncInFlightProjectId = projectId
+  try {
+    const tasks = await taskApi.listByProject(projectId)
+    if (currentProjectId.value !== projectId) return
+    taskEvents.value = mergeTasks(taskEvents.value, tasks, MAX_TASK_EVENTS)
+    const latestParse = (tasks || []).find((t) => t?.taskType === 'PARSE')
+    if (latestParse) {
+      activeParseTask.value = latestParse
+      if (['SUCCEEDED', 'FAILED', 'RUNNING'].includes(latestParse.status)) void loadMaterials()
+    }
+  } catch (error) {
+    console.warn('恢复项目任务失败', error)
+  } finally {
+    if (taskSyncInFlightProjectId === projectId) {
+      taskSyncInFlightProjectId = null
+    }
+  }
+}
+
 function connectProjectSse(projectId) {
   if (!projectId || route.value.name !== 'teacher') {
     disconnect()
@@ -305,13 +343,7 @@ function connectProjectSse(projectId) {
 
   connect(buildProjectEventsUrl(projectId), {
     async connected() {
-      try {
-        const tasks = await taskApi.listByProject(projectId)
-        if (currentProjectId.value !== projectId) return
-        taskEvents.value = mergeTasks(taskEvents.value, tasks, MAX_TASK_EVENTS)
-      } catch (error) {
-        console.warn('恢复项目任务失败', error)
-      }
+      await syncProjectTasks(projectId)
     },
     task_update(event) {
       let data
@@ -327,6 +359,13 @@ function connectProjectSse(projectId) {
         activeParseTask.value = data
         if (['SUCCEEDED', 'FAILED', 'RUNNING'].includes(data.status)) void loadMaterials()
       }
+    },
+  }, {
+    transport: 'fetch',
+    headers: () => buildTeacherAuthHeaders(),
+    reconnect: true,
+    onReconnect: () => {
+      void syncProjectTasks(projectId)
     },
   })
 }

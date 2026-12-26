@@ -1,13 +1,19 @@
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
-import { learningApi, studentCourseApi, studentQaApi } from '../api/studentApi'
+import { learningApi, studentCourseApi, studentQaApi } from '../api/studentApi.js'
 import {
   buildBookmarkFromCursor, computeNextSegmentIndex, computePrevSegmentIndex,
-  isStaleStateUpdate, normalizePlaybackRate, resolveSegmentAndSentence,
-} from '../kernel/narrationEngine'
-import { useNarrationPlayer } from './useNarrationPlayer'
+  describeEffectivePlaybackState, isStaleStateUpdate, normalizePlaybackRate,
+  PLAYER_STATES, resolveSegmentAndSentence,
+} from '../kernel/narrationEngine.js'
+import { useNarrationPlayer } from './useNarrationPlayer.js'
+import { toSpeechText } from '../../utils/markdown.js'
 
-export function useStudentSession() {
-  const player = useNarrationPlayer()
+export function useStudentSession(deps = {}) {
+  const learningClient = deps.learningApi ?? learningApi
+  const courseClient = deps.studentCourseApi ?? studentCourseApi
+  const qaClient = deps.studentQaApi ?? studentQaApi
+  const player = deps.player ?? useNarrationPlayer(deps.playerOptions)
+
   const course = shallowRef(null)
   const script = computed(() => course.value?.script)
   const session = shallowRef(null)
@@ -22,8 +28,19 @@ export function useStudentSession() {
   const qaRequestEpoch = ref(0)
   const speakAnswers = ref(false)
   const quizFeedback = shallowRef(null)
-  const playing = ref(false)
+  // lectureIntent 表示用户当前希望进行讲授（可能处于 PREPARING 或 SPEAKING）
+  const lectureIntent = ref(false)
+  const localPaused = ref(false)
+  // 对外暴露的 playing 严格反映本地真实正在播放（收到 onstart/playing），绝不提前伪报
+  const playing = computed(() =>
+    lectureIntent.value && !localPaused.value && player.playerState.value === PLAYER_STATES.SPEAKING)
   const assessing = ref(false)
+  const effectiveState = computed(() =>
+    describeEffectivePlaybackState(state.value, player.playerState.value, localPaused.value, {
+      sourceKind: player.sourceKind.value,
+      streaming: Boolean(streamingTurn.value),
+      assessing: assessing.value,
+    }))
   let generation = 0
   let intent = 0
   let stream
@@ -39,22 +56,25 @@ export function useStudentSession() {
     streamingTurn.value = null
   }
 
-  function halt() {
+  function halt(pauseLocally = true) {
     intent++
-    playing.value = false
-    player.stop()
+    lectureIntent.value = false
+    localPaused.value = pauseLocally
+    if (pauseLocally) player.pause()
+    else player.stop()
     return intent
   }
 
   function dispose() {
     generation++
-    halt()
+    halt(false)
     cancelStream()
     player.clear()
     session.value = course.value = bookmark.value = null
     turns.value = []
     quizFeedback.value = error.value = null
     loading.value = assessing.value = resuming = false
+    localPaused.value = false
   }
   if (getCurrentScope()) onScopeDispose(dispose)
 
@@ -69,7 +89,7 @@ export function useStudentSession() {
       } catch (cause) {
         if (current !== generation) return
         error.value = cause
-        halt()
+        halt(true)
         throw cause
       }
     })
@@ -80,7 +100,7 @@ export function useStudentSession() {
   async function write(method, payload) {
     const current = generation
     const { sessionId, stateVersion } = session.value
-    const result = await learningApi[method](sessionId, { ...payload, expectedStateVersion: stateVersion })
+    const result = await learningClient[method](sessionId, { ...payload, expectedStateVersion: stateVersion })
     if (current !== generation) return
     const next = method === 'submitQuiz' ? result.session : result
     if (next.sessionId !== sessionId || isStaleStateUpdate(session.value.stateVersion, next.stateVersion)
@@ -101,12 +121,12 @@ export function useStudentSession() {
     const current = generation
     loading.value = true
     try {
-      const pack = await studentCourseApi.detail(publicationId)
+      const pack = await courseClient.detail(publicationId)
       if (current !== generation) return
-      if (!pack.script) pack.script = await studentCourseApi.script(publicationId)
+      if (!pack.script) pack.script = await courseClient.script(publicationId)
       await queue
       if (current !== generation) return
-      const start = learningApi.startOrResume(publicationId, restart)
+      const start = learningClient.startOrResume(publicationId, restart)
       queue = start.catch(() => {})
       const saved = await start
       if (current !== generation) return
@@ -116,7 +136,7 @@ export function useStudentSession() {
         throw new Error('课程脚本与学习会话不一致，请重新加载')
       }
       const [history] = await Promise.all([
-        studentQaApi.listTurns(saved.sessionId, 2147483647),
+        qaClient.listTurns(saved.sessionId, 2147483647),
         player.configure(pack.script, pack.ttsCapability),
       ])
       if (current !== generation) return
@@ -125,7 +145,8 @@ export function useStudentSession() {
       session.value = saved
       bookmark.value = saved.currentBookmark
       if (saved.state === 'PLAYING') {
-        playing.value = true
+        localPaused.value = false
+        lectureIntent.value = true
         launch(intent)
       }
       return saved
@@ -146,30 +167,45 @@ export function useStudentSession() {
     narrate(token).catch(cause => {
       if (token !== intent) return
       error.value = cause
-      halt()
+      halt(true)
     })
   }
 
   async function narrate(token) {
-    while (token === intent && playing.value && state.value === 'PLAYING') {
+    while (token === intent && lectureIntent.value && state.value === 'PLAYING') {
       const position = bookmark.value
       const index = position.segmentIndex
       const segment = script.value.segments[index]
+      let lastValidBookmark = position
       lastReport = Date.now()
       const finished = await player.playSegment(position, (sentence, offset) => {
         if (token !== intent) return
         const cursor = at(index, sentence, offset)
+        lastValidBookmark = cursor
         bookmark.value = cursor
         if (Date.now() - lastReport < 3000) return
         lastReport = Date.now()
-        void enqueue(() => token === intent && playback('PROGRESS', cursor))
+        void enqueue(() => token === intent && playback('PROGRESS', cursor)).catch(() => {})
       })
-      if (!finished || token !== intent) return
+      if (finished !== true || token !== intent || player.playerState.value !== PLAYER_STATES.FINISHED) {
+        // 保留失败前最后有效书签，绝不因故障自动跳段或提交 COMPLETE_SEGMENT
+        if (token === intent) {
+          bookmark.value = lastValidBookmark
+          lectureIntent.value = false
+          localPaused.value = true
+          if (state.value === 'PLAYING'
+            && [PLAYER_STATES.BLOCKED, PLAYER_STATES.UNAVAILABLE].includes(player.playerState.value)) {
+            void enqueue(() => token === intent && state.value === 'PLAYING'
+              && playback('PAUSE', lastValidBookmark)).catch(() => {})
+          }
+        }
+        return
+      }
       const done = await enqueue(() => token === intent &&
         playback('COMPLETE_SEGMENT', bookmark.value, segment.segmentId))
       if (!done || token !== intent) return
       if (done.state === 'COMPLETED') {
-        playing.value = false
+        lectureIntent.value = false
         return
       }
       // Reaching the last segment after a seek does not imply course completion.
@@ -188,13 +224,20 @@ export function useStudentSession() {
 
   async function control(action, position, shouldPlay) {
     if (!canControl()) return
-    const token = halt()
-    playing.value = shouldPlay
+    const token = halt(!shouldPlay)
+    localPaused.value = !shouldPlay
+    lectureIntent.value = shouldPlay
     bookmark.value = position
     const next = await enqueue(() => playback(action, position))
     if (!next || token !== intent) return
     bookmark.value = next.currentBookmark
-    if (shouldPlay && next.state === 'PLAYING') launch(token)
+    if (shouldPlay && next.state === 'PLAYING') {
+      localPaused.value = false
+      launch(token)
+    } else {
+      lectureIntent.value = false
+      localPaused.value = true
+    }
     return next
   }
 
@@ -204,26 +247,39 @@ export function useStudentSession() {
   }
 
   function pause() {
+    // 无论后端是否成功同步，先立即停止本地语音并保持本地真实暂停态
+    const token = halt(true)
     if (!canControl()) {
-      halt()
-      return
+      return Promise.resolve()
     }
-    return control('PAUSE', bookmark.value, false)
+    const position = bookmark.value
+    return enqueue(() => {
+      if (token !== intent) return
+      return playback('PAUSE', position)
+    }).catch(cause => {
+      // 同步失败时维持本地暂停状态，绝不回滚为“讲授中”
+      lectureIntent.value = false
+      localPaused.value = true
+      player.pause()
+      throw cause
+    })
   }
 
   function jumpToSegment(index) {
-    if (canControl()) return control('SEEK', at(index), playing.value)
+    const keepPlaying = lectureIntent.value && !localPaused.value
+    if (canControl()) return control('SEEK', at(index), keepPlaying)
   }
 
   function setRate(rate) {
     if (!canControl()) return
+    const keepPlaying = lectureIntent.value && !localPaused.value
     const position = { ...bookmark.value, playbackRate: normalizePlaybackRate(rate) }
-    return control('SEEK', position, playing.value)
+    return control('SEEK', position, keepPlaying)
   }
 
   async function interruptWithQuestion(question, { mode = 'QUESTION', inputType = 'TEXT' } = {}) {
     if (!session.value || !question?.trim()) return
-    halt()
+    halt(true)
     cancelStream()
     const epoch = qaRequestEpoch.value
     const voiceIntent = intent
@@ -255,10 +311,12 @@ export function useStudentSession() {
     const { signal } = stream
     const valid = () => epoch === qaRequestEpoch.value && !signal.aborted &&
       session.value?.sessionId === sessionId && session.value.stateVersion === stateVersion
-    streamingTurn.value = { question: payload.question, answer: '', citations: [] }
+    const qaStartAt = performance.now()
+    let firstTokenMs = null
+    streamingTurn.value = { question: payload.question, answer: '', citations: [], firstTokenLatencyMs: null }
     let answer
     try {
-      await studentQaApi.askStream(payload, {
+      await qaClient.askStream(payload, {
         onStart(data) {
           if (valid()) streamingTurn.value.turnId = data.turnId
         },
@@ -266,20 +324,32 @@ export function useStudentSession() {
           if (valid()) Object.assign(streamingTurn.value, { citations, evidenceInsufficient, evidenceNotice })
         },
         onDelta({ delta }) {
-          if (valid()) streamingTurn.value.answer += delta || ''
+          if (valid()) {
+            if (firstTokenMs === null && delta) {
+              firstTokenMs = Math.round(performance.now() - qaStartAt)
+              streamingTurn.value.firstTokenLatencyMs = firstTokenMs
+            }
+            streamingTurn.value.answer += delta || ''
+          }
         },
-        onDone({ turn }) {
+        onDone({ turn, firstTokenLatencyMs, totalLatencyMs }) {
           if (!valid()) return
           if (turn?.learningSessionId !== sessionId || turn.turnId !== streamingTurn.value.turnId) {
             throw new Error('答疑记录与当前请求不一致')
           }
-          answer = turn
-          turns.value.push(turn)
+          const clientTotal = Math.round(performance.now() - qaStartAt)
+          answer = {
+            ...turn,
+            firstTokenLatencyMs: turn.firstTokenLatencyMs ?? firstTokenLatencyMs ?? firstTokenMs,
+            totalLatencyMs: turn.totalLatencyMs ?? totalLatencyMs ?? clientTotal,
+          }
+          turns.value.push(answer)
           streamingTurn.value = null
         },
       }, signal)
       if (valid() && answer && speakAnswers.value && voiceIntent === intent) {
-        const text = [answer.evidenceInsufficient && answer.evidenceNotice, answer.answer?.slice(0, 240)]
+        const spokenBody = answer.speechText || toSpeechText(answer.answer)
+        const text = [answer.evidenceInsufficient && answer.evidenceNotice, spokenBody?.slice(0, 260)]
           .filter(Boolean).join('。')
         await player.speakOneShot(text, position.playbackRate)
       }
@@ -296,7 +366,7 @@ export function useStudentSession() {
   async function submitUnderstanding(signal, feedbackText = '') {
     if (lockingQuestion || resuming || assessing.value || streamingTurn.value ||
       !['ANSWERING', 'SUPPLEMENTING'].includes(state.value)) return
-    halt()
+    halt(true)
     cancelStream()
     assessing.value = true
     const current = generation
@@ -316,7 +386,7 @@ export function useStudentSession() {
   async function resumeLecture({ skipSupplement = false, replayCurrentSegment = false } = {}) {
     if (resuming || assessing.value || !['ANSWERING', 'ASSESSING', 'SUPPLEMENTING', 'RESUMING'].includes(state.value)) return
     cancelStream()
-    const token = halt()
+    const token = halt(true)
     const current = generation
     resuming = true
     const next = await enqueue(() => write('resume', { skipSupplement, replayCurrentSegment })).finally(() => {
@@ -324,20 +394,28 @@ export function useStudentSession() {
     })
     if (!next || token !== intent) return
     bookmark.value = next.currentBookmark
-    playing.value = true
+    localPaused.value = false
+    lectureIntent.value = true
     if (next.resumeBridgeText) await player.speakOneShot(next.resumeBridgeText, bookmark.value.playbackRate)
     if (token === intent) launch(token)
     return next
   }
 
+  function flushProgress() {
+    if (!session.value || !bookmark.value || !['PLAYING', 'PAUSED'].includes(state.value)) return
+    void enqueue(() => ['PLAYING', 'PAUSED'].includes(state.value) && playback('PROGRESS', bookmark.value)).catch(() => {})
+  }
+
   return {
-    course, script, session, state, bookmark, masteryList, activeSupplement, loading, error,
-    turns, streamingTurn, qaRequestEpoch, speakAnswers, assessing, quizFeedback, player, playing,
-    loadCourseAndSession, play, pause, togglePlay: () => playing.value ? pause() : play(),
+    course, script, session, state, effectiveState, bookmark, masteryList, activeSupplement, loading, error,
+    turns, streamingTurn, qaRequestEpoch, speakAnswers, assessing, quizFeedback, player, playing, lectureIntent,
+    localPaused,
+    loadCourseAndSession, play, pause,
+    togglePlay: () => (lectureIntent.value && !localPaused.value && player.active.value) ? pause() : play(),
     prevSegment: () => jumpToSegment(computePrevSegmentIndex(script.value, bookmark.value?.segmentIndex)),
     nextSegment: () => jumpToSegment(computeNextSegmentIndex(script.value, bookmark.value?.segmentIndex)),
     replaySegment: () => canControl() && control('PLAY', at(bookmark.value.segmentIndex), true),
-    jumpToSegment, setRate, interruptWithQuestion, submitUnderstanding, submitQuizAnswer, resumeLecture, dispose,
+    jumpToSegment, setRate, interruptWithQuestion, cancelStream, flushProgress,
+    submitUnderstanding, submitQuizAnswer, resumeLecture, dispose,
   }
 }
-

@@ -132,12 +132,13 @@
         @click="emit('open-student-portal')">学生听课端</el-button>
       <div class="footer-row">
         <span class="tone-label model-label" :data-tone="aiMock ? 'warm' : 'accent'" :title="modelLabel">{{ modelLabel }}</span>
-        <a :href="SWAGGER_URL" target="_blank" rel="noopener noreferrer">API 文档 ↗</a>
       </div>
       <div class="footer-row">
         <div class="teacher-context">
-          <span>教师上下文</span>
-          <span class="mono">{{ systemInfo?.currentTeacherId || getTeacherId() }}</span>
+          <span>教师账号</span>
+          <button type="button" class="teacher-switch-btn mono" title="点击切换教师账号" @click="switchTeacherAccount">
+            {{ systemInfo?.currentTeacherId || getTeacherId() }}
+          </button>
         </div>
         <el-button
           class="theme-button"
@@ -157,9 +158,17 @@ import { ElMessage } from 'element-plus'
 import {
   Check, CircleCheck, Close, Connection, Document, Loading, Moon, Plus, Sunny, Upload, Warning,
 } from '@element-plus/icons-vue'
-import { getTeacherId, materialApi } from '../api/endpoints'
+import { getTeacherId, materialApi, setTeacherId } from '../api/endpoints'
 import { useTheme } from '../composables/useTheme'
 import { MATERIAL_ACCEPT, SWAGGER_URL } from '../constants/workspace'
+
+function switchTeacherAccount() {
+  const current = getTeacherId()
+  const next = window.prompt('输入要切换的教师账号 ID（不同教师账号项目与资料严格隔离）：', current)
+  if (!next || !next.trim() || next.trim() === current) return
+  setTeacherId(next.trim())
+  window.location.reload()
+}
 
 const props = defineProps({
   projects: { type: Array, default: () => [] },

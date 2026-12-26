@@ -1,6 +1,8 @@
 package com.teacherai.block1.project;
 
+import com.teacherai.block1.web.ActorContextHolder;
 import com.teacherai.block1.web.TeacherContext;
+import com.teacherai.contract.common.ActorContext;
 import com.teacherai.contract.common.BusinessException;
 import com.teacherai.contract.common.CreateProjectRequest;
 import com.teacherai.contract.common.ErrorCode;
@@ -59,6 +61,10 @@ public class ProjectService implements ProjectOwnershipChecker {
     @Transactional(readOnly = true)
     @Override
     public ProjectDTO requireOwnedProject(String projectId) {
+        ActorContext actor = ActorContextHolder.get();
+        if (actor != null && actor.isStudent()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "学生角色无权访问教师项目资源");
+        }
         if (projectId == null || projectId.isBlank()) {
             throw new BusinessException(ErrorCode.PROJECT_NOT_FOUND, "项目 ID 不能为空");
         }
@@ -69,6 +75,15 @@ public class ProjectService implements ProjectOwnershipChecker {
             throw new BusinessException(ErrorCode.FORBIDDEN, "当前教师无权访问该项目: " + projectId);
         }
         return toDto(entity);
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> listOwnedProjectIds() {
+        String teacherId = TeacherContext.getTeacherId();
+        return projectRepository.findByOwnerIdOrderByUpdatedAtDesc(teacherId)
+                .stream()
+                .map(SysProjectEntity::getId)
+                .toList();
     }
 
     @Transactional(readOnly = true)

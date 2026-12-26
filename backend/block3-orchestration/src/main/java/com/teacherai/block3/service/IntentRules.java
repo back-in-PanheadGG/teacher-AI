@@ -22,13 +22,87 @@ public final class IntentRules {
     public static final String DURATION_MINUTES = "durationMinutes";
     public static final String KEY_POINTS = "keyPoints";
 
-    private static final Pattern SUBJECT = Pattern.compile(
-            "数学|语文|古诗|诗词|文学|历史|英语|微积分|线性代数|概率|哲学|思政|物理|化学|生物|地理|散文|红楼梦|函数|导数");
-    private static final Pattern PROGRAMMING = Pattern.compile(
-            "代码|编程|Python|Java|C\\+\\+|算法|数据结构|链表|排序|查找|调试|沙箱|程序|二叉树|线性表", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NON_PROGRAMMING_SUBJECT = Pattern.compile(
+            "数学|语文|古诗|诗词|静夜思|文学|历史|英语|微积分|线性代数|概率|哲学|思政|物理|化学|生物|地理|散文|红楼梦|分数|方程|通分|加减法|中心句|阅读理解|作文|修辞|函数|导数|竖式|几何|三角|图像|图形|鉴赏");
+    private static final Pattern EXPLICIT_NO_CODE = Pattern.compile(
+            "不需要编程|无需编程|不用编程|不要编程|不要求编程|不要求学生编程|不需要代码|无需代码|不要代码|不用代码|不展示代码|不写代码|不含代码|不涉及编程|非编程|不演示代码|不要代码演示");
+    private static final Pattern EXPLICIT_CODE_TOOL_REQUEST = Pattern.compile(
+            "\\bPython\\b|\\bJava\\b|\\bJavaScript\\b|\\bTypeScript\\b|C\\+\\+|C语言|Go语言|\\bRust\\b|\\bSQL\\b|程序设计|编程实践|编程实验|程序模拟|代码模拟|编程模拟|代码演示|用代码演示|代码块|代码调试|断点调试|代码沙箱|写代码|编写代码|写程序|编写程序|可运行示例|编程实现|代码实现",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern EXPLICIT_PROGRAMMING = Pattern.compile(
+            "\\bPython\\b|\\bJava\\b|\\bJavaScript\\b|\\bTypeScript\\b|C\\+\\+|C语言|Go语言|\\bRust\\b|\\bSQL\\b|编程|程序设计|编程实践|编程实验|程序模拟|代码模拟|编程模拟|代码演示|用代码演示|代码块|代码调试|断点调试|代码沙箱|写代码|编写代码|写程序|编写程序|可运行示例|编程实现|代码实现|数据结构|链表|二叉树|线性表|哈希表|动态规划|时间复杂度|空间复杂度|冒泡排序|快速排序|归并排序|插入排序|选择排序|堆排序|排序算法|二分查找|顺序查找|查找算法|递归算法|图算法|贪心算法|分治算法|回溯算法",
+            Pattern.CASE_INSENSITIVE);
 
-    private static boolean isNonProgramming(String topic) {
-        return topic != null && SUBJECT.matcher(topic).find() && !PROGRAMMING.matcher(topic).find();
+    /**
+     * 结合学科语境、教师明确意愿与显式否定判定是否需要编程/代码调试块：
+     * - 避免仅凭“函数”“可视化”“算法”“查找”“排序”“程序”等普通学科词把数学/语文等课程误判为编程课；
+     * - 支持教师明确提出的跨学科编程场景（如“使用 Python 绘制函数图像”“用代码演示一次函数变化”）；
+     * - 若教师明确表示“不需要编程/不展示代码”，或在多轮对话中主动将 needCodeDemo 由 true 切回 false，则尊重关闭。
+     */
+    public static boolean resolveNeedCodeDemo(String topic,
+                                              String targetAudience,
+                                              List<String> keyPoints,
+                                              String priorKnowledge,
+                                              String painPoint,
+                                              String expectedOutcome,
+                                              boolean modelSuggested) {
+        return resolveNeedCodeDemo(topic, targetAudience, keyPoints, priorKnowledge, painPoint,
+                expectedOutcome, modelSuggested, false);
+    }
+
+    static boolean resolveNeedCodeDemo(String topic,
+                                       String targetAudience,
+                                       List<String> keyPoints,
+                                       String priorKnowledge,
+                                       String painPoint,
+                                       String expectedOutcome,
+                                       boolean modelSuggested,
+                                       boolean toggledOffFromTrue) {
+        StringBuilder combined = new StringBuilder();
+        appendIfPresent(combined, topic);
+        appendIfPresent(combined, targetAudience);
+        appendIfPresent(combined, priorKnowledge);
+        appendIfPresent(combined, painPoint);
+        appendIfPresent(combined, expectedOutcome);
+        if (keyPoints != null) {
+            for (String kp : keyPoints) {
+                appendIfPresent(combined, kp);
+            }
+        }
+        String text = combined.toString();
+        if (text.isBlank()) {
+            return modelSuggested;
+        }
+        if (EXPLICIT_NO_CODE.matcher(text).find()) {
+            return false;
+        }
+        if (!modelSuggested) {
+            if (toggledOffFromTrue) {
+                return false;
+            }
+            return EXPLICIT_CODE_TOOL_REQUEST.matcher(text).find();
+        }
+        if (EXPLICIT_PROGRAMMING.matcher(text).find()) {
+            return true;
+        }
+        if (NON_PROGRAMMING_SUBJECT.matcher(text).find()) {
+            return false;
+        }
+        // 即使未出现显式学科名，仅凭模糊词（如“数字从小到大排序”“查找中心句”“竖式计算算法”“函数图像”）也不允许由模型误开启代码演示
+        if (text.contains("查找") || text.contains("排序") || text.contains("程序")
+                || text.contains("算法") || text.contains("函数")) {
+            return false;
+        }
+        return true;
+    }
+
+    private static void appendIfPresent(StringBuilder sb, String value) {
+        if (value != null && !value.isBlank()) {
+            if (!sb.isEmpty()) {
+                sb.append(' ');
+            }
+            sb.append(value.trim());
+        }
     }
 
     private IntentRules() {
@@ -81,13 +155,18 @@ public final class IntentRules {
         String expectedOutcome = firstNonBlank(incoming.expectedOutcome(), base.expectedOutcome());
         Boolean needExercise = incoming.needExercise() != null ? incoming.needExercise() : base.needExercise();
 
+        boolean toggledOffFromTrue = base.needCodeDemo() && !incoming.needCodeDemo();
+        boolean resolvedCodeDemo = resolveNeedCodeDemo(
+                topic, targetAudience, keyPoints, priorKnowledge, painPoint, expectedOutcome,
+                incoming.needCodeDemo(), toggledOffFromTrue);
+
         return withMissingFields(new IntentSnapshotDTO(
                 trimToNull(topic),
                 trimToNull(targetAudience),
                 duration,
                 keyPoints,
                 materials,
-                incoming.needCodeDemo() && !isNonProgramming(topic),
+                resolvedCodeDemo,
                 List.of(),
                 trimToNull(priorKnowledge),
                 trimToNull(painPoint),
@@ -134,7 +213,9 @@ public final class IntentRules {
                 ? trimToNull(override.painPoint()) : base.painPoint();
         String expectedOutcome = override.expectedOutcome() != null
                 ? trimToNull(override.expectedOutcome()) : base.expectedOutcome();
-        boolean needCodeDemo = needCodeDemoSpecified ? override.needCodeDemo() : base.needCodeDemo();
+        boolean needCodeDemo = needCodeDemoSpecified
+                ? override.needCodeDemo()
+                : resolveNeedCodeDemo(topic, targetAudience, keyPoints, priorKnowledge, painPoint, expectedOutcome, base.needCodeDemo());
         Boolean needExercise = override.needExercise() != null ? override.needExercise() : base.needExercise();
 
         return withMissingFields(new IntentSnapshotDTO(

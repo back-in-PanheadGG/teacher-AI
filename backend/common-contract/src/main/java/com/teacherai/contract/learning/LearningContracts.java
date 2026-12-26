@@ -22,7 +22,8 @@ public final class LearningContracts {
             return switch (this) {
                 case IDLE -> target == PLAYING || target == PAUSED;
                 case PLAYING -> target == PAUSED || target == ANSWERING || target == COMPLETED || target == PLAYING;
-                case PAUSED -> target == PLAYING || target == ANSWERING || target == RESUMING || target == PAUSED;
+                case PAUSED -> target == PLAYING || target == ANSWERING || target == RESUMING || target == PAUSED
+                        || target == COMPLETED;
                 case ANSWERING -> target == ASSESSING || target == PAUSED || target == RESUMING || target == ANSWERING;
                 case ASSESSING -> target == RESUMING || target == SUPPLEMENTING || target == ANSWERING || target == PAUSED;
                 case SUPPLEMENTING -> target == ASSESSING || target == ANSWERING || target == RESUMING

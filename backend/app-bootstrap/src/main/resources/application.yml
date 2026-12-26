@@ -53,8 +53,8 @@ teacherai:
 app:
   ai:
     mock: ${teacherai.mock.block1-ai:true}
-    base-url: ${AI_BASE_URL:https://api.deepseek.com/v1}
-    api-key: ${AI_API_KEY:}
+    base-url: ${AI_BASE_URL:${LLM_B_BASE_URL:https://api.deepseek.com/v1}}
+    api-key: ${AI_API_KEY:${LLM_B_API_KEY:}}
     chat-model: ${AI_CHAT_MODEL:deepseek-chat}
     embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-3-small}
     vision-model: ${AI_VISION_MODEL:gpt-4o-mini}
@@ -77,9 +77,21 @@ app:
       local-dimension: ${AI_EMBEDDING_LOCAL_DIM:256}
       connect-timeout-ms: 5000
       read-timeout-ms: 30000
+    asr:
+      provider: ${ASR_PROVIDER:auto}
+      base-url: ${ASR_BASE_URL:}
+      api-key: ${ASR_API_KEY:}
+      model: ${ASR_MODEL:whisper-1}
+      connect-timeout-ms: 5000
+      read-timeout-ms: 60000
   infra:
     default-teacher-id: teacher-demo-01
     default-student-id: ${DEFAULT_STUDENT_ID:student-demo-01}
+    auth-mode: ${AUTH_MODE:demo}
+    auth-signing-secret: ${AUTH_SIGNING_SECRET:}
+    trusted-gateway-secret: ${TRUSTED_GATEWAY_SECRET:}
+    trusted-gateway-ips: ${TRUSTED_GATEWAY_IPS:}
+    allow-demo-fallback: ${ALLOW_DEMO_FALLBACK:true}
     fanya-signing-secret: ${FANYA_SIGNING_SECRET:}
     fanya-signature-max-skew-seconds: 300
     cors-allowed-origins: ${FANYA_ALLOWED_ORIGINS:http://localhost:*,http://127.0.0.1:*}

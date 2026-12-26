@@ -1,0 +1,48 @@
+# ==============================================================================
+# Teacher-AI 正式生产部署配置（--spring.profiles.active=prod）
+# 严格禁用所有 Mock、演示种子数据、固定演示身份与内存库，要求外部 MySQL 8.0 持久化。
+# ==============================================================================
+
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3306/teacher_ai?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${SPRING_DATASOURCE_USERNAME:teacher_ai}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:20}
+      minimum-idle: ${DB_POOL_MIN_IDLE:4}
+      connection-timeout: 10000
+  jpa:
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:validate}
+    open-in-view: false
+
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:false}
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:false}
+
+teacherai:
+  mock:
+    block1-ai: false
+    block2-rag: false
+    block3-chat: false
+    block4-lesson: false
+    block4-code: false
+    block5-runtime: false
+
+app:
+  ai:
+    mock: false
+  infra:
+    auth-mode: ${AUTH_MODE:signed}
+    auth-signing-secret: ${AUTH_SIGNING_SECRET:}
+    fanya-signing-secret: ${FANYA_SIGNING_SECRET:}
+    trusted-gateway-secret: ${TRUSTED_GATEWAY_SECRET:}
+    trusted-gateway-ips: ${TRUSTED_GATEWAY_IPS:}
+    allow-demo-fallback: false
+    require-auth-header: true
+    seed-demo-project: false
+    storage-root: ${STORAGE_ROOT:./storage}

@@ -357,7 +357,7 @@ public class LessonHtmlRenderer {
                 .append(HtmlEscaper.escapeAttribute(orEmpty(payload.correctKey()))).append("\">\n");
         if (!isBlank(payload.question())) {
             out.append("<p class=\"quiz__question\">")
-                    .append(HtmlEscaper.escape(payload.question())).append("</p>\n");
+                    .append(markdownRenderer.renderInline(payload.question())).append("</p>\n");
         }
         out.append("<div class=\"quiz__options\" role=\"group\" aria-label=\"自测选项\">\n");
         List<ExerciseOptionDTO> options = payload.options() == null ? List.of() : payload.options();
@@ -376,7 +376,7 @@ public class LessonHtmlRenderer {
                     .append("\" data-key=\"").append(HtmlEscaper.escapeAttribute(key)).append("\">")
                     .append("<span class=\"quiz-option__key\">").append(HtmlEscaper.escape(shownKey)).append("</span>")
                     .append("<span class=\"quiz-option__text\">")
-                    .append(HtmlEscaper.escape(orEmpty(option.text()))).append("</span>")
+                    .append(markdownRenderer.renderInline(orEmpty(option.text()))).append("</span>")
                     .append("<span class=\"quiz-option__mark\" aria-hidden=\"true\"></span>")
                     .append("</button>\n");
         }
@@ -385,7 +385,7 @@ public class LessonHtmlRenderer {
                 .append("<div class=\"quiz__explanation\" hidden>\n")
                 .append("<p><strong>正确答案：")
                 .append(HtmlEscaper.escape(orEmpty(payload.correctKey()))).append("</strong></p>\n")
-                .append("<p>").append(HtmlEscaper.escape(orEmpty(payload.explanation()))).append("</p>\n")
+                .append("<p>").append(markdownRenderer.renderInline(orEmpty(payload.explanation()))).append("</p>\n")
                 .append("</div>\n")
                 .append("</div>\n");
         return out.toString();
@@ -413,9 +413,9 @@ public class LessonHtmlRenderer {
                     .append("<dt>").append(HtmlEscaper.escape(term.term())).append("</dt>\n")
                     .append("<dd>\n")
                     .append("<p><span class=\"glossary__label\">专业定义</span>")
-                    .append(HtmlEscaper.escape(orDefault(term.formalDef(), "—"))).append("</p>\n")
+                    .append(markdownRenderer.renderInline(orDefault(term.formalDef(), "—"))).append("</p>\n")
                     .append("<p><span class=\"glossary__label\">大白话</span>")
-                    .append(HtmlEscaper.escape(orDefault(term.plainAnalogy(), "—"))).append("</p>\n")
+                    .append(markdownRenderer.renderInline(orDefault(term.plainAnalogy(), "—"))).append("</p>\n")
                     .append("</dd>\n</div>\n");
         }
         out.append("</dl>\n</section>\n");
@@ -447,7 +447,7 @@ public class LessonHtmlRenderer {
             return "<li>暂无学习目标</li>";
         }
         return items.stream()
-                .map(objective -> "<li>" + HtmlEscaper.escape(objective) + "</li>")
+                .map(objective -> "<li>" + markdownRenderer.renderInline(objective) + "</li>")
                 .collect(Collectors.joining("\n"));
     }
 

@@ -17,7 +17,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * 统一异步任务生命周期管理与 SSE 实时事件推送服务（{@link TaskEventPublisher} 唯一实现）。
@@ -48,6 +51,12 @@ public class TaskEventService implements TaskEventPublisher {
     @Transactional
     @Override
     public String createTask(String projectId, TaskType type, String initMessage) {
+        return createTask(projectId, type, initMessage, null);
+    }
+
+    @Transactional
+    @Override
+    public String createTask(String projectId, TaskType type, String initMessage, Object initialPayload) {
         if (projectId == null || projectId.isBlank() || type == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "创建异步任务时 projectId 与 taskType 不能为空");
         }
@@ -61,14 +70,15 @@ public class TaskEventService implements TaskEventPublisher {
         entity.setStatus(TaskStatus.PENDING);
         entity.setProgress(0);
         entity.setMessage(initMessage == null ? "任务已创建，等待执行" : initMessage);
-        entity.setPayloadJson(null);
+        entity.setPayloadJson(initialPayload == null ? null : serializePayload(initialPayload));
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
 
         taskRepository.save(entity);
 
+        Object parsedPayload = initialPayload != null ? initialPayload : null;
         TaskUpdateEventDTO event = new TaskUpdateEventDTO(
-                taskId, projectId, type, TaskStatus.PENDING, 0, entity.getMessage(), null, now
+                taskId, projectId, type, TaskStatus.PENDING, 0, entity.getMessage(), parsedPayload, now
         );
         broadcastAfterCommit(projectId, event);
         return taskId;
@@ -89,13 +99,25 @@ public class TaskEventService implements TaskEventPublisher {
         if (message != null) {
             entity.setMessage(message);
         }
-        if (payload != null) {
-            entity.setPayloadJson(serializePayload(payload));
+        Object effectivePayload = payload;
+        if (payload instanceof Map<?, ?> incomingMap) {
+            Object existingObj = deserializePayload(entity.getPayloadJson());
+            if (existingObj instanceof Map<?, ?> existingMap
+                    && existingMap.get("materialId") != null
+                    && (!incomingMap.containsKey("materialId") || incomingMap.get("materialId") == null)) {
+                Map<Object, Object> merged = new LinkedHashMap<>();
+                merged.put("materialId", existingMap.get("materialId"));
+                merged.putAll(incomingMap);
+                effectivePayload = merged;
+            }
+        }
+        if (effectivePayload != null) {
+            entity.setPayloadJson(serializePayload(effectivePayload));
         }
         entity.setUpdatedAt(now);
         taskRepository.save(entity);
 
-        Object parsedPayload = payload != null ? payload : deserializePayload(entity.getPayloadJson());
+        Object parsedPayload = effectivePayload != null ? effectivePayload : deserializePayload(entity.getPayloadJson());
         TaskUpdateEventDTO event = new TaskUpdateEventDTO(
                 entity.getTaskId(),
                 entity.getProjectId(),
@@ -107,6 +129,28 @@ public class TaskEventService implements TaskEventPublisher {
                 now
         );
         broadcastAfterCommit(entity.getProjectId(), event);
+    }
+
+    @Transactional(readOnly = true)
+    @Override
+    public List<AsyncTaskDTO> findIncompleteTasks(TaskType type) {
+        if (type == null) {
+            return List.of();
+        }
+        return taskRepository.findByTaskTypeAndStatusInOrderByCreatedAtAsc(
+                        type, List.of(TaskStatus.PENDING, TaskStatus.RUNNING))
+                .stream()
+                .map(this::toDto)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    @Override
+    public Optional<AsyncTaskDTO> findTask(String taskId) {
+        if (taskId == null || taskId.isBlank()) {
+            return Optional.empty();
+        }
+        return taskRepository.findById(taskId).map(this::toDto);
     }
 
     @Transactional(readOnly = true)

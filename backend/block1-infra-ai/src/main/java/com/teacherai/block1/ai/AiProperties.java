@@ -59,6 +59,11 @@ public class AiProperties {
      */
     private EmbeddingProperties embedding = new EmbeddingProperties();
 
+    /**
+     * 独立的 ASR 语音转写配置，与聊天模型地址/凭证/客户端解耦（避免向不支持 /audio/transcriptions 的 DeepSeek 发送请求）。
+     */
+    private AsrProperties asr = new AsrProperties();
+
     public boolean isMock() {
         return mock;
     }
@@ -203,6 +208,14 @@ public class AiProperties {
         this.embedding = embedding == null ? new EmbeddingProperties() : embedding;
     }
 
+    public AsrProperties getAsr() {
+        return asr;
+    }
+
+    public void setAsr(AsrProperties asr) {
+        this.asr = asr == null ? new AsrProperties() : asr;
+    }
+
     /**
      * 独立的 Embedding 服务配置（前缀 {@code app.ai.embedding}）。
      *
@@ -279,5 +292,36 @@ public class AiProperties {
         public void setReadTimeoutMs(int readTimeoutMs) {
             this.readTimeoutMs = readTimeoutMs;
         }
+    }
+
+    /**
+     * 独立的 ASR 语音转写服务配置（前缀 {@code app.ai.asr}）。
+     * {@code provider}: auto（配置了独立 baseUrl 时启用）| openai-compatible | disabled。
+     */
+    public static class AsrProperties {
+        private String provider = "auto";
+        private String baseUrl = "";
+        private String apiKey = "";
+        private String model = "whisper-1";
+        private int connectTimeoutMs = 5000;
+        private int readTimeoutMs = 60000;
+
+        public String getProvider() { return provider; }
+        public void setProvider(String provider) { this.provider = provider; }
+
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
+
+        public String getApiKey() { return apiKey; }
+        public void setApiKey(String apiKey) { this.apiKey = apiKey; }
+
+        public String getModel() { return model; }
+        public void setModel(String model) { this.model = model; }
+
+        public int getConnectTimeoutMs() { return Math.clamp(connectTimeoutMs, 500, 15000); }
+        public void setConnectTimeoutMs(int connectTimeoutMs) { this.connectTimeoutMs = connectTimeoutMs; }
+
+        public int getReadTimeoutMs() { return Math.clamp(readTimeoutMs, 1000, 180000); }
+        public void setReadTimeoutMs(int readTimeoutMs) { this.readTimeoutMs = readTimeoutMs; }
     }
 }

@@ -1,24 +1,25 @@
 import http from './http'
-import { DEFAULT_TEACHER_ID, USAGE_TAG_OPTIONS } from '../constants/workspace'
+import { USAGE_TAG_OPTIONS } from '../constants/workspace'
+import { getStoredTeacherId, isDemoAuthAllowed } from './authContext'
+export {
+  buildLessonPreviewUrl,
+  buildProjectEventsUrl,
+  buildSandboxEventsUrl,
+  downloadAuthenticatedExport,
+  fetchAuthenticatedPreviewHtml,
+  parseContentDispositionFilename,
+} from './resourceClient'
 
 export function getTeacherId() {
-  try {
-    return localStorage.getItem('teacherId') || DEFAULT_TEACHER_ID
-  } catch {
-    return DEFAULT_TEACHER_ID
-  }
+  return getStoredTeacherId()
 }
 
-export function buildProjectEventsUrl(projectId) {
-  return `/api/projects/${encodeURIComponent(projectId)}/events?teacherId=${encodeURIComponent(getTeacherId())}`
-}
-
-export function buildLessonPreviewUrl(versionId, cacheBust) {
-  return `/api/versions/${encodeURIComponent(versionId)}/preview?t=${cacheBust}`
-}
-
-export function buildSandboxEventsUrl(sessionId) {
-  return `/api/code-sessions/${encodeURIComponent(sessionId)}/events?teacherId=${encodeURIComponent(getTeacherId())}`
+export function setTeacherId(teacherId) {
+  if (!isDemoAuthAllowed()) return getTeacherId()
+  const clean = String(teacherId || '').trim()
+  if (!clean) return getTeacherId()
+  localStorage.setItem('teacherId', clean)
+  return clean
 }
 
 // Block 1: 项目、异步任务、语音转写与系统信息
@@ -39,6 +40,7 @@ export const systemApi = {
 }
 
 export const audioApi = {
+  status: () => http.get('/audio/status'),
   transcribe: (file) => {
     const form = new FormData()
     form.append('audio', file)
@@ -80,6 +82,7 @@ export const lessonApi = {
   listVersions: (projectId) => http.get(`/projects/${projectId}/versions`),
   getVersion: (versionId) => http.get(`/versions/${versionId}`),
   patch: (versionId, payload) => http.post(`/versions/${versionId}/patches`, payload),
+  restore: (versionId) => http.post(`/versions/${versionId}/restore`),
   exportLesson: (versionId, format) => http.post(`/versions/${versionId}/exports`, { format }),
 }
 

@@ -25,7 +25,8 @@ function count(status) {
     <header>
       <strong>学习进度　{{ session.progressPercent }}%</strong>
       <progress aria-label="课程进度" max="100" :value="session.progressPercent" />
-      已学 {{ session.completedSegmentIds.length }} / {{ segments.length }} 段
+      <div>当前第 {{ index + 1 }} / {{ segments.length }} 节 · 已完播 {{ session.completedSegmentIds.length }} / {{ segments.length }} 段</div>
+      <small class="rule-hint">进度按完整听完的分段计算，仅跳转预览不会计入已完成</small>
       <div class="stats">
         <span v-for="key in ['MASTERED', 'IN_PROGRESS', 'NEEDS_REVIEW']" :key="key">
           {{ statuses[key] }} <b>{{ count(key) }}</b>
