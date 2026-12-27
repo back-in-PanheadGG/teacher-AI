@@ -86,8 +86,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     private final AiProperties aiProperties;
     private final ModelLogService modelLogService;
     private final ObjectMapper objectMapper;
-    private volatile RestClient chatRestClient;
-    private volatile String chatClientBaseUrl;
+    private volatile CachedChatClient cachedChatClient;
     private final boolean customChatClientInjected;
     private final Object chatClientLock = new Object();
     private final HttpClient streamClient;
@@ -99,7 +98,8 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     public OpenAiCompatibleModelAdapterClient(AiProperties aiProperties,
                                               ModelLogService modelLogService,
                                               ObjectMapper objectMapper) {
-        this(aiProperties, modelLogService, objectMapper, buildChatClient(aiProperties),
+        this(aiProperties, modelLogService, objectMapper,
+                buildChatClient(aiProperties.getEffectiveChatEndpoint().normalizedBaseUrl(), aiProperties),
                 buildEmbeddingClient(aiProperties), buildAsrClient(aiProperties), false);
     }
 
@@ -130,45 +130,53 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         this.aiProperties = aiProperties;
         this.modelLogService = modelLogService;
         this.objectMapper = objectMapper;
-        this.chatRestClient = chatRestClient;
-        this.chatClientBaseUrl = chatBaseUrl(aiProperties);
+        this.cachedChatClient = new CachedChatClient(
+                aiProperties.getEffectiveChatEndpoint().normalizedBaseUrl(), chatRestClient);
         this.customChatClientInjected = customChatClientInjected;
         this.streamClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(aiProperties.getConnectTimeoutMs()))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         this.embeddingRestClient = embeddingRestClient;
         this.asrRestClient = asrRestClient;
         this.localEmbeddingEngine = new LocalTextEmbeddingEngine(aiProperties.getEmbedding().getLocalDimension());
     }
 
-    /** 支持运行时热更新 AI Base URL：若配置变更则按最新地址重建 RestClient（测试注入自定义客户端时保持兼容）。 */
-    private RestClient activeChatRestClient() {
-        String latestBaseUrl = chatBaseUrl(aiProperties);
-        if (!customChatClientInjected && !latestBaseUrl.equals(chatClientBaseUrl)) {
-            synchronized (chatClientLock) {
-                if (!latestBaseUrl.equals(chatClientBaseUrl)) {
-                    this.chatRestClient = buildChatClient(aiProperties);
-                    this.chatClientBaseUrl = latestBaseUrl;
-                }
-            }
+    /**
+     * 基于本次请求捕获的不可变 {@link AiProperties.EffectiveChatEndpoint} 快照解析配套 {@link RestClient}，
+     * 保证单次调用中 (baseUrl, apiKey, chatModel) 始终原子一致，绝不发生热更新并发撕裂。
+     */
+    private RestClient chatRestClientFor(AiProperties.EffectiveChatEndpoint endpoint) {
+        CachedChatClient current = this.cachedChatClient;
+        if (customChatClientInjected) {
+            return current.client();
         }
-        return this.chatRestClient;
+        String targetBaseUrl = endpoint.normalizedBaseUrl();
+        if (targetBaseUrl.equals(current.baseUrl())) {
+            return current.client();
+        }
+        synchronized (chatClientLock) {
+            CachedChatClient latest = this.cachedChatClient;
+            if (targetBaseUrl.equals(latest.baseUrl())) {
+                return latest.client();
+            }
+            RestClient rebuilt = buildChatClient(targetBaseUrl, aiProperties);
+            if (targetBaseUrl.equals(aiProperties.getEffectiveChatEndpoint().normalizedBaseUrl())) {
+                this.cachedChatClient = new CachedChatClient(targetBaseUrl, rebuilt);
+            }
+            return rebuilt;
+        }
     }
 
-    private static RestClient buildChatClient(AiProperties aiProperties) {
+    private static RestClient buildChatClient(String baseUrl, AiProperties aiProperties) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofMillis(aiProperties.getConnectTimeoutMs()));
         factory.setReadTimeout(Duration.ofMillis(aiProperties.getReadTimeoutMs()));
 
         return RestClient.builder()
-                .baseUrl(chatBaseUrl(aiProperties))
+                .baseUrl(baseUrl)
                 .requestFactory(factory)
                 .build();
-    }
-
-    private static String chatBaseUrl(AiProperties properties) {
-        return properties.getBaseUrl() == null ? "https://api.openai.com/v1"
-                : properties.getBaseUrl().replaceAll("/+$", "");
     }
 
     private static RestClient buildEmbeddingClient(AiProperties aiProperties) {
@@ -218,9 +226,10 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         if (cancelFlag.getAsBoolean()) {
             throw new CancellationException("流式对话已在发起前取消");
         }
-        String model = chatModel(request);
+        AiProperties.EffectiveChatEndpoint endpoint = aiProperties.getEffectiveChatEndpoint();
+        String model = chatModel(request, endpoint);
         String scene = request.scene() == null || request.scene().isBlank() ? "STREAM_CHAT" : request.scene();
-        return executeAudited(request.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED,
+        return executeAudited(endpoint, request.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED,
                 "流式对话失败", () -> {
             Map<String, Object> streamBody = chatBody(request, model);
             streamBody.put("stream", true);
@@ -237,7 +246,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                 }
             };
             try {
-                String content = readStream(streamBody, trackedDelta, cancelFlag);
+                String content = readStream(endpoint, streamBody, trackedDelta, cancelFlag);
                 if (cancelFlag.getAsBoolean()) {
                     throw new CancellationException("流式对话已取消");
                 }
@@ -259,7 +268,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                 log.info("上游不支持流式接口或返回空流（{}），降级执行单次非流式对话 scene={}, model={}",
                         unavailable.getMessage(), scene, model);
                 Map<String, Object> fallbackBody = chatBody(request, model);
-                ChatCompletionResult fallback = performNonStreamChat(fallbackBody, false, cancelFlag);
+                ChatCompletionResult fallback = performNonStreamChat(endpoint, fallbackBody, false, cancelFlag);
                 if (cancelFlag.getAsBoolean()) {
                     throw new CancellationException("非流式降级返回后已取消");
                 }
@@ -278,13 +287,16 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         }
     }
 
-    private String readStream(Map<String, Object> body, Consumer<String> onDelta, BooleanSupplier cancelled) {
+    private String readStream(AiProperties.EffectiveChatEndpoint endpoint,
+                              Map<String, Object> body,
+                              Consumer<String> onDelta,
+                              BooleanSupplier cancelled) {
         int timeout = Math.max(100, aiProperties.getReadTimeoutMs());
         HttpRequest request;
         try {
-            request = HttpRequest.newBuilder(URI.create(chatBaseUrl(aiProperties) + "/chat/completions"))
+            request = HttpRequest.newBuilder(URI.create(endpoint.normalizedBaseUrl() + "/chat/completions"))
                     .timeout(Duration.ofMillis(timeout))
-                    .header(HttpHeaders.AUTHORIZATION, bearerHeader())
+                    .header(HttpHeaders.AUTHORIZATION, bearerHeader(endpoint))
                     .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                     .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(objectMapper.writeValueAsBytes(body)))
@@ -520,7 +532,8 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
 
     @Override
     public <T> T generateStructured(StructuredPrompt req, Class<T> targetType) {
-        String model = (req.model() != null && !req.model().isBlank()) ? req.model() : aiProperties.getChatModel();
+        AiProperties.EffectiveChatEndpoint endpoint = aiProperties.getEffectiveChatEndpoint();
+        String model = (req.model() != null && !req.model().isBlank()) ? req.model() : endpoint.chatModel();
         String scene = req.scene() == null ? "STRUCTURED" : req.scene();
         boolean expectObject = expectsJsonObject(targetType);
         int maxTokens = resolveStructuredMaxTokens(scene);
@@ -556,7 +569,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                     model
             );
 
-            ChatCompletionResult completion = invokeChatCompletionWithJsonModeFallback(chatReq, allowJsonMode);
+            ChatCompletionResult completion = invokeChatCompletionWithJsonModeFallback(endpoint, chatReq, allowJsonMode);
             if (!completion.usedJsonMode()) {
                 allowJsonMode = false;
             }
@@ -777,13 +790,14 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
 
     @Override
     public List<FrameSummaryDTO> analyzeKeyframes(String localMediaPath) {
+        AiProperties.EffectiveChatEndpoint endpoint = aiProperties.getEffectiveChatEndpoint();
         String model = aiProperties.getVisionModel();
         Path path = Path.of(localMediaPath);
         if (!Files.exists(path)) {
             throw new BusinessException(ErrorCode.PARSE_FAILED, "媒体文件不存在: " + localMediaPath);
         }
 
-        return executeAudited(null, "VISION", model, ErrorCode.MODEL_CALL_FAILED, "多模态关键帧理解失败", () -> {
+        return executeAudited(endpoint, null, "VISION", model, ErrorCode.MODEL_CALL_FAILED, "多模态关键帧理解失败", () -> {
             try {
                 long fileSize = Files.size(path);
                 if (fileSize > MAX_VISION_MEDIA_BYTES) {
@@ -809,7 +823,7 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
                         "messages", List.of(Map.of("role", "user", "content", contentParts)),
                         "temperature", 0.2
                 );
-                String raw = postChatJson("/chat/completions", body);
+                String raw = postChatJson(endpoint, "/chat/completions", body);
                 JsonNode root = objectMapper.readTree(raw);
                 String summary = root.path("choices").path(0).path("message").path("content").asString("");
                 return new AuditedResult<>(List.of(new FrameSummaryDTO("00:00:00", summary, summary)), 0);
@@ -824,16 +838,18 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         return resolveEmbeddingProvider(aiProperties.getEmbedding());
     }
 
-    private ChatCompletionResult invokeChatCompletionWithJsonModeFallback(ChatRequest req, boolean jsonObjectMode) {
+    private ChatCompletionResult invokeChatCompletionWithJsonModeFallback(AiProperties.EffectiveChatEndpoint endpoint,
+                                                                          ChatRequest req,
+                                                                          boolean jsonObjectMode) {
         if (!jsonObjectMode) {
-            return invokeChatCompletion(req, false);
+            return invokeChatCompletion(endpoint, req, false);
         }
         try {
-            return invokeChatCompletion(req, true);
+            return invokeChatCompletion(endpoint, req, true);
         } catch (BusinessException ex) {
             if (isResponseFormatUnsupported(ex)) {
                 log.warn("Upstream rejected response_format=json_object, falling back to prompt-only JSON mode for scene={}", req.scene());
-                return invokeChatCompletion(req, false);
+                return invokeChatCompletion(endpoint, req, false);
             }
             throw ex;
         }
@@ -858,8 +874,8 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         return false;
     }
 
-    private String chatModel(ChatRequest req) {
-        return (req.model() != null && !req.model().isBlank()) ? req.model() : aiProperties.getChatModel();
+    private String chatModel(ChatRequest req, AiProperties.EffectiveChatEndpoint endpoint) {
+        return (req.model() != null && !req.model().isBlank()) ? req.model() : endpoint.chatModel();
     }
 
     private Map<String, Object> chatBody(ChatRequest req, String model) {
@@ -884,26 +900,33 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
     }
 
     private ChatCompletionResult invokeChatCompletion(ChatRequest req, boolean jsonObjectMode) {
-        String model = chatModel(req);
+        return invokeChatCompletion(aiProperties.getEffectiveChatEndpoint(), req, jsonObjectMode);
+    }
+
+    private ChatCompletionResult invokeChatCompletion(AiProperties.EffectiveChatEndpoint endpoint,
+                                                      ChatRequest req,
+                                                      boolean jsonObjectMode) {
+        String model = chatModel(req, endpoint);
         String scene = req.scene() == null ? "CHAT" : req.scene();
         Map<String, Object> body = chatBody(req, model);
         if (jsonObjectMode) {
             body.put("response_format", Map.of("type", "json_object"));
         }
 
-        return executeAudited(req.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED, "大模型对话调用失败", () -> {
-            ChatCompletionResult completion = performNonStreamChat(body, jsonObjectMode, null);
+        return executeAudited(endpoint, req.projectId(), scene, model, ErrorCode.MODEL_CALL_FAILED, "大模型对话调用失败", () -> {
+            ChatCompletionResult completion = performNonStreamChat(endpoint, body, jsonObjectMode, null);
             return new AuditedResult<>(completion, completion.promptTokens());
         });
     }
 
-    private ChatCompletionResult performNonStreamChat(Map<String, Object> body,
+    private ChatCompletionResult performNonStreamChat(AiProperties.EffectiveChatEndpoint endpoint,
+                                                      Map<String, Object> body,
                                                       boolean jsonObjectMode,
                                                       BooleanSupplier cancelled) {
         if (cancelled != null && cancelled.getAsBoolean()) {
             throw new CancellationException("非流式对话在发起前已取消");
         }
-        String raw = postChatJson("/chat/completions", body, cancelled);
+        String raw = postChatJson(endpoint, "/chat/completions", body, cancelled);
         if (cancelled != null && cancelled.getAsBoolean()) {
             throw new CancellationException("非流式对话返回后已取消");
         }
@@ -1121,13 +1144,14 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         }
     }
 
-    private <R> R executeAudited(String projectId,
+    private <R> R executeAudited(AiProperties.EffectiveChatEndpoint endpoint,
+                                 String projectId,
                                  String scene,
                                  String model,
                                  ErrorCode fallbackErrorCode,
                                  String errorPrefix,
                                  Supplier<AuditedResult<R>> invocation) {
-        requireApiKey();
+        requireApiKey(endpoint);
         long start = System.currentTimeMillis();
         try {
             AuditedResult<R> result = invocation.get();
@@ -1144,22 +1168,24 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         }
     }
 
-    private String postChatJson(String uri, Object body) {
-        return postChatJson(uri, body, null);
+    private String postChatJson(AiProperties.EffectiveChatEndpoint endpoint, String uri, Object body) {
+        return postChatJson(endpoint, uri, body, null);
     }
 
-    private String postChatJson(String uri, Object body, BooleanSupplier cancelled) {
-        return executeWithRetry(() -> activeChatRestClient().post()
+    private String postChatJson(AiProperties.EffectiveChatEndpoint endpoint, String uri, Object body, BooleanSupplier cancelled) {
+        RestClient client = chatRestClientFor(endpoint);
+        String authHeader = bearerHeader(endpoint);
+        return executeWithRetry(() -> client.post()
                 .uri(uri)
-                .header(HttpHeaders.AUTHORIZATION, bearerHeader())
+                .header(HttpHeaders.AUTHORIZATION, authHeader)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(body)
                 .retrieve()
                 .body(String.class), cancelled);
     }
 
-    private String bearerHeader() {
-        return "Bearer " + aiProperties.getApiKey();
+    private String bearerHeader(AiProperties.EffectiveChatEndpoint endpoint) {
+        return "Bearer " + endpoint.apiKey();
     }
 
     private static BusinessException mapUpstreamHttpStatus(int status, boolean streaming, Throwable cause) {
@@ -1230,8 +1256,8 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
         throw new BusinessException(ErrorCode.MODEL_CALL_FAILED, "大模型调用重试耗尽");
     }
 
-    private void requireApiKey() {
-        if (aiProperties.getApiKey() == null || aiProperties.getApiKey().isBlank()) {
+    private void requireApiKey(AiProperties.EffectiveChatEndpoint endpoint) {
+        if (endpoint == null || endpoint.apiKey() == null || endpoint.apiKey().isBlank()) {
             throw new BusinessException(ErrorCode.MODEL_CALL_FAILED,
                     "未配置 AI API Key：请通过环境变量 AI_API_KEY 或 application-local.yml 注入，或开启 app.ai.mock=true");
         }
@@ -1250,6 +1276,9 @@ public class OpenAiCompatibleModelAdapterClient implements ModelAdapterClient {
             return 0;
         }
         return Math.max(1, text.length() / 2);
+    }
+
+    private record CachedChatClient(String baseUrl, RestClient client) {
     }
 
     private record AuditedResult<R>(R value, int promptTokens) {

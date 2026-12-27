@@ -966,4 +966,162 @@ class Round3HardeningIntegrationTest {
             assertThat(okStream.body()).contains("qa_start").contains("qa_done");
         }
     }
+
+    @Test
+    void p0Security_aiConfigAccessControlProdLockAndAdminWhitelistEndToEnd(@TempDir Path tempDir) throws Exception {
+        // 1. Default context: student role accessing /api/system/ai-config & /test MUST receive 403 FORBIDDEN
+        mockMvc.perform(get("/api/system/ai-config")
+                        .header("X-Role", "STUDENT").header("X-Student-Id", "stu-sec-1"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/system/ai-config")
+                        .header("X-Role", "STUDENT").header("X-Student-Id", "stu-sec-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"provider\":\"deepseek\",\"baseUrl\":\"https://api.deepseek.com/v1\",\"chatModel\":\"deepseek-chat\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/system/ai-config/test")
+                        .header("X-Role", "STUDENT").header("X-Student-Id", "stu-sec-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"provider\":\"deepseek\",\"baseUrl\":\"https://api.deepseek.com/v1\",\"chatModel\":\"deepseek-chat\"}"))
+                .andExpect(status().isForbidden());
+
+        // 2. Signed mode with admin-teacher-ids whitelist: non-admin teacher gets mutable=false & 403 on PUT/POST; admin succeeds
+        String secret = "p0-ai-config-signed-secret-" + UUID.randomUUID();
+        long exp = Instant.now().getEpochSecond() + 300;
+        String adminToken = SignedAuthTokenCodec.signToken(secret, "teacher-admin-01", UserRole.TEACHER, exp, null);
+        String otherTeacherToken = SignedAuthTokenCodec.signToken(secret, "teacher-regular-02", UserRole.TEACHER, exp, null);
+        String studentToken = SignedAuthTokenCodec.signToken(secret, "student-sec-01", UserRole.STUDENT, exp, null);
+        String dbFile1 = tempDir.resolve("ai-cfg-wl-db").toAbsolutePath().toString().replace("\\", "/");
+        String storage1 = tempDir.resolve("ai-cfg-wl-storage").toAbsolutePath().toString();
+
+        try (var ctx = SpringApplication.run(TeacherAiApplication.class,
+                "--spring.profiles.active=persist",
+                "--server.address=127.0.0.1",
+                "--server.port=0",
+                "--app.ai.mock=true",
+                "--teacherai.mock.block1-ai=true",
+                "--app.ai.base-url=https://api.deepseek.com/v1",
+                "--app.ai.api-key=sk-env-whitelist-key-1234",
+                "--app.ai.runtime-config.mutable=true",
+                "--app.ai.runtime-config.admin-teacher-ids=teacher-admin-01",
+                "--app.infra.auth-mode=signed",
+                "--app.infra.auth-signing-secret=" + secret,
+                "--app.infra.allow-demo-fallback=false",
+                "--app.infra.require-auth-header=true",
+                "--app.infra.seed-demo-project=false",
+                "--app.infra.storage-root=" + storage1,
+                "--app.tts.provider=disabled",
+                "--spring.datasource.url=jdbc:h2:file:" + dbFile1 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=0")) {
+
+            String base = "http://127.0.0.1:" + ctx.getEnvironment().getProperty("local.server.port") + "/api/system/ai-config";
+            var http = java.net.http.HttpClient.newHttpClient();
+
+            // Student -> 403
+            var stuGet = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                    .header("Authorization", "Bearer " + studentToken).GET().build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(stuGet.statusCode()).isEqualTo(403);
+
+            // Non-admin teacher -> GET shows mutable=false, PUT & POST /test return 403
+            var nonAdminGet = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                    .header("Authorization", "Bearer " + otherTeacherToken).GET().build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(nonAdminGet.statusCode()).isEqualTo(200);
+            assertThat(objectMapper.readTree(nonAdminGet.body()).path("data").path("mutable").asBoolean()).isFalse();
+
+            var nonAdminPut = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                    .header("Authorization", "Bearer " + otherTeacherToken)
+                    .header("Content-Type", "application/json")
+                    .PUT(java.net.http.HttpRequest.BodyPublishers.ofString(
+                            "{\"provider\":\"deepseek\",\"baseUrl\":\"https://api.deepseek.com/v1\",\"chatModel\":\"deepseek-reasoner\"}"))
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(nonAdminPut.statusCode()).isEqualTo(403);
+
+            var nonAdminTest = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/test"))
+                    .header("Authorization", "Bearer " + otherTeacherToken)
+                    .header("Content-Type", "application/json")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+                            "{\"provider\":\"deepseek\",\"baseUrl\":\"https://api.deepseek.com/v1\",\"chatModel\":\"deepseek-chat\"}"))
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(nonAdminTest.statusCode()).isEqualTo(403);
+
+            // Admin teacher -> GET shows mutable=true, SSRF blocked with 400, switching provider without key blocked with 400
+            var adminGet = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                    .header("Authorization", "Bearer " + adminToken).GET().build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(adminGet.statusCode()).isEqualTo(200);
+            assertThat(objectMapper.readTree(adminGet.body()).path("data").path("mutable").asBoolean()).isTrue();
+
+            var ssrfPut = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                    .header("Authorization", "Bearer " + adminToken)
+                    .header("Content-Type", "application/json")
+                    .PUT(java.net.http.HttpRequest.BodyPublishers.ofString(
+                            "{\"provider\":\"openai\",\"baseUrl\":\"http://169.254.169.254/latest/meta-data\",\"apiKey\":\"sk-live-test-9999\",\"chatModel\":\"gpt-4o-mini\"}"))
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(ssrfPut.statusCode()).isEqualTo(400);
+
+            var switchNoKey = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                    .header("Authorization", "Bearer " + adminToken)
+                    .header("Content-Type", "application/json")
+                    .PUT(java.net.http.HttpRequest.BodyPublishers.ofString(
+                            "{\"provider\":\"openai\",\"baseUrl\":\"https://api.openai.com/v1\",\"chatModel\":\"gpt-4o-mini\"}"))
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(switchNoKey.statusCode()).isEqualTo(400);
+        }
+
+        // 3. Real prod profile: mutable=false forced, disk file ignored, PUT & POST /test return 403
+        String dbFileProd = tempDir.resolve("ai-cfg-prod-db").toAbsolutePath().toString().replace("\\", "/");
+        Path storageProd = tempDir.resolve("ai-cfg-prod-storage");
+        Path diskConfig = storageProd.resolve("config").resolve("ai-runtime-settings.json");
+        Files.createDirectories(diskConfig.getParent());
+        Files.writeString(diskConfig, """
+                {"provider":"openai","baseUrl":"https://api.openai.com/v1","apiKey":"sk-stale-disk-key-9999","chatModel":"gpt-4o"}
+                """, StandardCharsets.UTF_8);
+
+        try (var prodCtx = SpringApplication.run(TeacherAiApplication.class,
+                "--spring.profiles.active=prod",
+                "--server.address=127.0.0.1",
+                "--server.port=0",
+                "--spring.datasource.driver-class-name=org.h2.Driver",
+                "--spring.datasource.url=jdbc:h2:file:" + dbFileProd + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=0",
+                "--spring.datasource.username=sa",
+                "--spring.datasource.password=",
+                "--spring.jpa.hibernate.ddl-auto=update",
+                "--app.ai.base-url=https://api.deepseek.com/v1",
+                "--app.ai.api-key=sk-prod-live-real-key-5678",
+                "--app.ai.chat-model=deepseek-chat",
+                "--app.infra.auth-mode=signed",
+                "--app.infra.auth-signing-secret=" + secret,
+                "--app.infra.storage-root=" + storageProd.toAbsolutePath(),
+                "--app.tts.provider=disabled")) {
+
+            String base = "http://127.0.0.1:" + prodCtx.getEnvironment().getProperty("local.server.port") + "/api/system/ai-config";
+            var http = java.net.http.HttpClient.newHttpClient();
+
+            var prodGet = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                    .header("Authorization", "Bearer " + adminToken).GET().build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(prodGet.statusCode()).isEqualTo(200);
+            JsonNode prodData = objectMapper.readTree(prodGet.body()).path("data");
+            assertThat(prodData.path("mutable").asBoolean()).isFalse();
+            assertThat(prodData.path("provider").asString()).isEqualTo("deepseek");
+            assertThat(prodData.path("source").asString()).isEqualTo("environment");
+            assertThat(prodData.path("maskedApiKey").asString()).endsWith("5678");
+
+            var prodPut = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                    .header("Authorization", "Bearer " + adminToken)
+                    .header("Content-Type", "application/json")
+                    .PUT(java.net.http.HttpRequest.BodyPublishers.ofString(
+                            "{\"provider\":\"deepseek\",\"baseUrl\":\"https://api.deepseek.com/v1\",\"chatModel\":\"deepseek-reasoner\",\"clearApiKey\":true}"))
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(prodPut.statusCode()).isEqualTo(403);
+
+            var prodTest = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/test"))
+                    .header("Authorization", "Bearer " + adminToken)
+                    .header("Content-Type", "application/json")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+                            "{\"provider\":\"deepseek\",\"baseUrl\":\"https://api.deepseek.com/v1\",\"chatModel\":\"deepseek-chat\"}"))
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(prodTest.statusCode()).isEqualTo(403);
+        }
+    }
 }

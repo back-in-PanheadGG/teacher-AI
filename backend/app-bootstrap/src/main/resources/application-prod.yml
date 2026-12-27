@@ -36,6 +36,10 @@ teacherai:
 app:
   ai:
     mock: false
+    runtime-config:
+      mutable: false
+      admin-teacher-ids: ${AI_RUNTIME_CONFIG_ADMIN_TEACHER_IDS:}
+      allow-insecure-local-url: false
   infra:
     auth-mode: ${AUTH_MODE:signed}
     auth-signing-secret: ${AUTH_SIGNING_SECRET:}

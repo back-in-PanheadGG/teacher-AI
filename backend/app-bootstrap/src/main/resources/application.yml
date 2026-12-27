@@ -84,6 +84,10 @@ app:
       model: ${ASR_MODEL:whisper-1}
       connect-timeout-ms: 5000
       read-timeout-ms: 60000
+    runtime-config:
+      mutable: ${AI_RUNTIME_CONFIG_MUTABLE:true}
+      admin-teacher-ids: ${AI_RUNTIME_CONFIG_ADMIN_TEACHER_IDS:}
+      allow-insecure-local-url: ${AI_RUNTIME_CONFIG_ALLOW_INSECURE_LOCAL_URL:false}
   infra:
     default-teacher-id: teacher-demo-01
     default-student-id: ${DEFAULT_STUDENT_ID:student-demo-01}

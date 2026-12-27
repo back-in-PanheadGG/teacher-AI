@@ -1,15 +1,15 @@
 # ==============================================================================
-# Teacher-AI 前端全量容器镜像（Node 22 生产构建 + Nginx 1.27 SPA & SSE 反向代理）
+# Teacher-AI 前端全量容器镜像（Node 24 生产构建 + Nginx 1.27 SPA & SSE 反向代理）
 # ==============================================================================
 
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
-ARG VITE_ALLOW_DEMO_AUTH=true
+ARG VITE_ALLOW_DEMO_AUTH=false
 ENV VITE_ALLOW_DEMO_AUTH=${VITE_ALLOW_DEMO_AUTH}
 RUN npm run build
 

@@ -1,0 +1,22 @@
+# ==============================================================================
+# Teacher-AI 正式生产覆盖编排（与 docker-compose.yml 叠加使用）
+# 启动命令：docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# 强制启用 prod Profile、signed 鉴权、关闭 Swagger 与前端演示身份回退、锁定运行时 API 修改。
+# ==============================================================================
+services:
+  backend:
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      TEACHERAI_MOCK_AI: "false"
+      JPA_DDL_AUTO: validate
+      AUTH_MODE: ${AUTH_MODE:-signed}
+      ALLOW_DEMO_FALLBACK: "false"
+      REQUIRE_AUTH_HEADER: "true"
+      SEED_DEMO_PROJECT: "false"
+      SWAGGER_ENABLED: "false"
+      AI_RUNTIME_CONFIG_MUTABLE: "false"
+
+  frontend:
+    build:
+      args:
+        VITE_ALLOW_DEMO_AUTH: "false"

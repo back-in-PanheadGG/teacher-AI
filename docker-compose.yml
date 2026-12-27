@@ -59,15 +59,18 @@ services:
       TTS_API_KEY: ${TTS_API_KEY:-}
       TTS_MODEL: ${TTS_MODEL:-tts-1}
       TTS_VOICE: ${TTS_VOICE:-zh-CN-XiaoxiaoNeural}
-      AUTH_MODE: ${AUTH_MODE:-demo}
-      AUTH_SIGNING_SECRET: ${AUTH_SIGNING_SECRET:-}
-      FANYA_SIGNING_SECRET: ${FANYA_SIGNING_SECRET:-}
-      TRUSTED_GATEWAY_SECRET: ${TRUSTED_GATEWAY_SECRET:-}
-      TRUSTED_GATEWAY_IPS: ${TRUSTED_GATEWAY_IPS:-}
-      ALLOW_DEMO_FALLBACK: ${ALLOW_DEMO_FALLBACK:-true}
-      REQUIRE_AUTH_HEADER: ${REQUIRE_AUTH_HEADER:-false}
-      SEED_DEMO_PROJECT: ${SEED_DEMO_PROJECT:-true}
-      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}
+      # 以下安全与鉴权参数仅在显式配置时透传，避免覆盖 application-docker.yml / application-prod.yml 各自的 Profile 默认值
+      AUTH_MODE:
+      AUTH_SIGNING_SECRET:
+      FANYA_SIGNING_SECRET:
+      TRUSTED_GATEWAY_SECRET:
+      TRUSTED_GATEWAY_IPS:
+      ALLOW_DEMO_FALLBACK:
+      REQUIRE_AUTH_HEADER:
+      SEED_DEMO_PROJECT:
+      SWAGGER_ENABLED:
+      AI_RUNTIME_CONFIG_MUTABLE:
+      AI_RUNTIME_CONFIG_ADMIN_TEACHER_IDS:
       SANDBOX_PYTHON: ${SANDBOX_PYTHON:-python3}
       FANYA_ALLOWED_ORIGINS: ${FANYA_ALLOWED_ORIGINS:-http://localhost:*,http://127.0.0.1:*}
     ports:
@@ -86,7 +89,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        VITE_ALLOW_DEMO_AUTH: ${VITE_ALLOW_DEMO_AUTH:-true}
+        VITE_ALLOW_DEMO_AUTH: ${VITE_ALLOW_DEMO_AUTH:-false}
     image: teacher-ai-frontend:latest
     container_name: teacher-ai-frontend
     restart: unless-stopped
