@@ -57,7 +57,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "teacherai.mock.block4-lesson=false",
         "teacherai.mock.block4-code=false",
         "teacherai.mock.block5-runtime=false",
-        "app.infra.seed-demo-project=false"
+        "app.infra.seed-demo-project=false",
+        "spring.datasource.url=jdbc:h2:mem:delivery_acceptance;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
 })
 @AutoConfigureMockMvc
 class DeliveryAcceptanceIntegrationTest {

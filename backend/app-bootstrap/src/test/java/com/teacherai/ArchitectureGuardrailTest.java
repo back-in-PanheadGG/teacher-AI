@@ -56,7 +56,8 @@ import static org.mockito.Mockito.when;
 @SpringBootTest(properties = {
         "app.ai.mock=true",
         "teacherai.mock.block1-ai=true",
-        "teacherai.mock.block2-rag=true"
+        "teacherai.mock.block2-rag=true",
+        "spring.datasource.url=jdbc:h2:mem:arch_guardrail;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
 })
 class ArchitectureGuardrailTest {
 
