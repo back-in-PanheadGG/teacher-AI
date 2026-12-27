@@ -5,28 +5,14 @@
 FROM maven:3.9.11-eclipse-temurin-21 AS builder
 WORKDIR /build
 
-COPY pom.xml ./
-COPY common-contract/pom.xml common-contract/
-COPY block1-infra-ai/pom.xml block1-infra-ai/
-COPY block2-knowledge-rag/pom.xml block2-knowledge-rag/
-COPY block3-orchestration/pom.xml block3-orchestration/
-COPY block4-lesson-export/pom.xml block4-lesson-export/
-COPY block5-code-sandbox/pom.xml block5-code-sandbox/
-COPY block6-course-lecture/pom.xml block6-course-lecture/
-COPY block7-realtime-qa/pom.xml block7-realtime-qa/
-COPY block8-adaptive-learning/pom.xml block8-adaptive-learning/
-COPY app-bootstrap/pom.xml app-bootstrap/
-
-RUN mvn -B -q dependency:go-offline || true
-
 COPY . .
-RUN mvn -B -DskipTests package
+RUN --mount=type=cache,target=/root/.m2/repository mvn -B -ntp -DskipTests package
 
 FROM eclipse-temurin:21-jre-jammy AS runtime
 ENV TZ=Asia/Shanghai \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
-    SPRING_PROFILES_ACTIVE=docker \
+    SPRING_PROFILES_ACTIVE=prod \
     STORAGE_ROOT=/app/storage
 
 # 安装 Block 5 Python 沙箱所需的受控 Python 3 运行时、curl 探活工具与时区数据，并建立 python -> python3 软链

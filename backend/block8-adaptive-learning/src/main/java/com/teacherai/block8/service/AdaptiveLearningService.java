@@ -454,11 +454,22 @@ public class AdaptiveLearningService {
         return Arrays.asList(json.readValue(s.getCompletedSegmentIdsJson(), String[].class));
     }
 
+    // Keep the full quiz in persisted state for grading only, including after a refresh.
+    private SupplementPayloadDTO studentSupplement(LearnSessionEntity s) {
+        var extra = supplement(s);
+        if (extra == null || extra.miniQuiz() == null) return extra;
+        var q = extra.miniQuiz();
+        var question = new MiniQuizDTO(q.quizId(), q.knowledgePoint(), q.question(), q.options(), null, null);
+        return new SupplementPayloadDTO(extra.supplementId(), extra.round(), extra.maxRounds(), extra.strategy(),
+                extra.knowledgePoint(), extra.title(), extra.explanationMarkdown(), extra.concreteExample(),
+                extra.prerequisiteNote(), question, extra.guardReached());
+    }
+
     private LearningSessionDTO dto(LearnSessionEntity s) {
         return new LearningSessionDTO(s.getSessionId(), s.getStudentId(), s.getPublicationId(), s.getProjectId(),
                 s.getVersionId(), s.getVersionNo(), s.getScriptId(), s.getCourseTitle(), LearningState.valueOf(s.getState()),
                 s.getStateVersion(), current(s), anchor(s), s.getSupplementRound(), s.getMaxSupplementRounds(),
-                s.getLastAssessmentLevel(), s.getLastAssessmentReason(), s.getResumeBridgeText(), supplement(s),
+                s.getLastAssessmentLevel(), s.getLastAssessmentReason(), s.getResumeBridgeText(), studentSupplement(s),
                 completed(s), s.getTotalSegments(), s.getProgressPercent(), masteryList(s), s.getStartedAt(), s.getUpdatedAt());
     }
 }

@@ -3,7 +3,7 @@
 A12 官方指标可重复评测脚本（零外部 pip 依赖，纯 Python 3.10+ 标准库）。
 
 覆盖评测项：
-1. 105 份多学科真实课件解析（文科 35 + 理科 35 + 工科 35，含真实 .docx/.pptx/.pdf/.md），实测单份解析响应时间（指标 ≤ 120s）
+1. 105 份多学科真实课件解析（文科 35 + 理科 35 + 工科 35，含 .docx/.pptx/.md），实测单份解析响应时间（指标 ≤ 120s）
 2. 知识点识别准确率评测（对照标注 ground-truth 知识点，实测召回率/准确率，指标 ≥ 80%）
 3. 实时答疑响应时间（指标 ≤ 5s）与引用真实性评测（明确标注当前是否使用真实 DeepSeek API，不伪造未验证指标）
 4. OpenAPI 与泛雅开放接口数量校验（指标 ≥ 10 个，含异步任务接口）
@@ -13,6 +13,10 @@ A12 官方指标可重复评测脚本（零外部 pip 依赖，纯 Python 3.10+ 
 from __future__ import annotations
 
 import argparse
+import base64
+import hmac
+import os
+import re
 import concurrent.futures
 import http.client
 import io
@@ -210,13 +214,9 @@ def generate_105_corpus(corpus_dir: Path) -> list[dict]:
                 title = f"{course_name}-第{variant}讲"
                 sections = []
                 for idx, kp in enumerate(kps, start=1):
-                    heading = f"知识点{idx}：{kp}"
-                    body = (
-                        f"本节围绕{title}中的核心考点「{kp}」展开系统讲授。"
-                        f"首先明确{kp}的基本定义、前提条件与典型适用场景；"
-                        f"其次结合高校课程案例分析常见误区，帮助学生建立完整知识框架。"
-                        f"第{variant}讲补充练习强调对{kp}的迁移应用与自我检验。"
-                    )
+                    heading = kp
+                    body = (f"本节介绍第{idx}个概念的基本定义、适用条件和常见误区。"
+                            f"课堂讨论材料还会提及{courses[(variant + idx) % len(courses)][0]}，仅供比较。")
                     sections.append((heading, body))
                 fname = f"doc_{doc_no:03d}_{category}_{variant}.{fmt}"
                 fpath = corpus_dir / fname
@@ -285,11 +285,25 @@ def _extract_path(url: str) -> tuple[str, str, int, str]:
     return scheme, host, port, path
 
 
-def http_json(method: str, url: str, payload: dict | None = None, headers: dict | None = None, timeout: float = 30.0):
+def identity_headers(headers):
+    # Optional signing for an isolated local acceptance stack. Never send the secret.
+    secret = os.getenv("A12_SIGNING_SECRET")
+    uid = headers.get("X-Student-Id") or headers.get("X-Teacher-Id")
+    if not secret or not uid:
+        return headers
+    role = "STUDENT" if "X-Student-Id" in headers else "TEACHER"
+    raw = f"{uid}|{role}|{int(time.time()) + 300}|".encode()
+    token = "v1." + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    signature = hmac.digest(secret.encode(), token.encode(), "sha256").hex()
+    clean = {k: v for k, v in headers.items() if k not in ("X-Teacher-Id", "X-Student-Id", "X-Role")}
+    return {**clean, "Authorization": f"Bearer {token}.{signature}"}
+
+
+def http_json(method: str, url: str, payload: dict | None = None, headers: dict | None = None, timeout: float = 180.0):
     scheme, host, port, path = _extract_path(url)
     hdrs = {"Accept": "application/json"}
     if headers:
-        hdrs.update(headers)
+        hdrs.update(identity_headers(headers))
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
@@ -331,7 +345,7 @@ def http_multipart_upload(url: str, file_path: Path, usage_tag: str, teacher_id:
     t0 = time.perf_counter()
     conn = _open_local_connection(scheme, host, port, timeout)
     try:
-        conn.request("POST", path, body=body.getvalue(), headers=headers)
+        conn.request("POST", path, body=body.getvalue(), headers=identity_headers(headers))
         resp = conn.getresponse()
         parsed_body = json.loads(resp.read().decode("utf-8"))
         return resp.status, parsed_body, (time.perf_counter() - t0) * 1000.0
@@ -351,6 +365,38 @@ def percentile(values: list[float], p: float) -> float:
 # Benchmark Runners
 # ---------------------------------------------------------------------------
 
+def wait_task(base, task_id, headers, timeout=240):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        status, result, _ = http_json("GET", f"{base}/api/tasks/{task_id}", headers=headers,
+                                      timeout=max(0.1, end - time.monotonic()))
+        if status != 200 or result.get("code") != 0:
+            raise RuntimeError(f"task lookup failed: {status}, {result.get('code')}")
+        task = result["data"]
+        if task["status"] == "SUCCEEDED":
+            return task.get("payload") or {}
+        if task["status"] in ("FAILED", "CANCELLED"):
+            raise RuntimeError(f"task {task_id}: {task['status']} {task.get('message')}")
+        time.sleep(0.25)
+    raise TimeoutError(f"task {task_id} timed out")
+
+
+def recognized_titles(chunks, document_title):
+    titles = {(chunk.get("sectionTitle") or "").strip() for chunk in chunks}
+    return titles - {"", document_title}
+
+
+def qa_passes(samples, total, matched, honest):
+    return (total > 0 and len(samples) == total and max(samples) <= 5000
+            and matched * 100 >= 85 * total and honest)
+
+
+def accepted(report, offline):
+    return (all(metric["passed"] for metric in report["metrics"].values())
+            and ((offline and not report["environment"]["nonMockAdapter"])
+                 or report["metrics"]["qaLatencyAndAccuracy"]["liveLlmAccuracyVerified"]))
+
+
 def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_users: int):
     scheme, safe_host, safe_port = parse_local_target(base_url)
     base = f"{scheme}://{safe_host}:{safe_port}"
@@ -358,7 +404,8 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
 
     # 0. Inspect system info & mock flags
     status, sys_info, _ = http_json("GET", f"{base}/api/system/info", headers={"X-Teacher-Id": "teacher-bench"})
-    assert status == 200 and sys_info.get("code") == 0, f"Backend unhealthy: {status} {sys_info}"
+    if status != 200 or sys_info.get("code") != 0:
+        raise RuntimeError(f"Backend unavailable: HTTP {status}, code={sys_info.get('code')}")
     sys_data = sys_info["data"]
     mock_flags = sys_data.get("mockFlags", {})
     live_llm = not bool(mock_flags.get("appAiMock", True))
@@ -376,13 +423,15 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
     proj_by_cat = {}
     for cat in DISCIPLINE_SEEDS:
         st, pr, _ = http_json("POST", f"{base}/api/projects", {"name": f"A12评测-{cat}", "subject": cat}, teacher_hdr)
-        assert st == 200 and pr.get("code") == 0, f"Create project failed: {pr}"
+        if st != 200 or pr.get("code") != 0:
+            raise RuntimeError(f"Project creation failed: HTTP {st}, code={pr.get('code')}")
         proj_by_cat[cat] = pr["data"]["projectId"]
 
     parse_latencies_s = []
     parse_success = 0
     parse_failed = 0
-    kp_total = 0
+    kp_total = sum(len(doc["groundTruthKps"]) for doc in corpus)
+    kp_predicted = 0
     kp_matched = 0
     total_chunks = 0
 
@@ -418,19 +467,16 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
         )
         chunks = ch_resp.get("data", {}).get("items", [])
         total_chunks += len(chunks)
-        extracted_text = "\n".join(
-            f"{c.get('sectionTitle', '')} {c.get('content', '')}" for c in chunks
-        )
-        for kp in doc["groundTruthKps"]:
-            kp_total += 1
-            if kp in extracted_text:
-                kp_matched += 1
+        predicted = recognized_titles(chunks, doc["title"])
+        kp_predicted += len(predicted)
+        kp_matched += len(predicted.intersection(doc["groundTruthKps"]))
 
+    kp_precision = round(kp_matched * 100.0 / max(1, kp_predicted), 2)
     kp_accuracy_pct = round(kp_matched * 100.0 / max(1, kp_total), 2)
     print(
         f"[A12 Benchmark] 105-doc parse: success={parse_success}/{len(corpus)}, "
         f"p50={percentile(parse_latencies_s, 50):.3f}s, p95={percentile(parse_latencies_s, 95):.3f}s, "
-        f"max={max(parse_latencies_s or [0]):.3f}s, KP accuracy={kp_accuracy_pct}%"
+        f"max={max(parse_latencies_s or [0]):.3f}s, KP recall={kp_accuracy_pct}%"
     )
 
     # 3. Publish a Binary Search programming course and evaluate Q&A latency & rubric accuracy
@@ -451,15 +497,18 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
         f"{base}/api/projects/{bs_pid}/materials", bs_note, "MAIN_CONTENT", "teacher-bench"
     )
     bs_mid = up_bs["data"]["materialId"]
-    for _ in range(100):
+    for _ in range(2400):
         _, ml, _ = http_json("GET", f"{base}/api/projects/{bs_pid}/materials", headers=teacher_hdr)
         if any(m["materialId"] == bs_mid and m["status"] == "READY" for m in ml.get("data", [])):
             break
         time.sleep(0.05)
 
+    else:
+        raise RuntimeError("Binary search reference did not become READY")
+
     _, sess_r, _ = http_json("POST", f"{base}/api/projects/{bs_pid}/sessions", {}, teacher_hdr)
     prep_sid = sess_r["data"]["sessionId"]
-    http_json(
+    st, sent, _ = http_json(
         "POST",
         f"{base}/api/sessions/{prep_sid}/messages",
         {
@@ -468,13 +517,11 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
         },
         teacher_hdr,
     )
+    if st != 200 or sent.get("code") != 0:
+        raise RuntimeError(f"Lesson setup failed: HTTP {st}, code={sent.get('code')}")
     _, gen_r, _ = http_json("POST", f"{base}/api/sessions/{prep_sid}/generate", {}, teacher_hdr)
     task_id = gen_r["data"]["taskId"]
-    for _ in range(200):
-        _, tr, _ = http_json("GET", f"{base}/api/tasks/{task_id}", headers=teacher_hdr)
-        if tr["data"]["status"] in ("SUCCEEDED", "FAILED"):
-            break
-        time.sleep(0.05)
+    wait_task(base, task_id, teacher_hdr)
     _, vers_r, _ = http_json("GET", f"{base}/api/projects/{bs_pid}/versions", headers=teacher_hdr)
     bs_ver_id = vers_r["data"][-1]["versionId"]
 
@@ -498,17 +545,26 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
     code_seg = next((s for s in script["segments"] if s.get("blockType") == "CODE"), script["segments"][0])
 
     qa_eval_cases = [
-        ("为什么这里要使用mid+1？", "QUESTION", ["mid", "死循环", "边界", "排除"]),
-        ("能举一个具体数组例子说明left=mid+1吗？", "EXAMPLE", ["mid", "left", "例子"]),
-        ("换一种更通俗的方式解释二分查找左边界更新", "REPHRASE", ["mid", "区间"]),
-        ("二分查找有什么前提条件？时间复杂度是多少？", "QUESTION", ["有序", "log"]),
-        ("如果写成left=mid会发生什么？", "FOLLOW_UP", ["死循环", "mid"]),
+        ("为什么这里要使用mid+1？", "QUESTION", ["mid", "排除|缩小|收缩|死循环"]),
+        ("能举一个具体数组例子说明left=mid+1吗？", "EXAMPLE", ["mid|中点", "[0-9] *[,，、] *[0-9]"]),
+        ("换一种更通俗的方式解释二分查找左边界更新", "REPHRASE", ["mid|中点", "区间|范围|一半"]),
+        ("二分查找有什么前提条件？时间复杂度是多少？", "QUESTION", ["有序|升序|排序", "log|对数"]),
+        ("如果写成left=mid会发生什么？", "FOLLOW_UP", ["死循环|无限循环|无法收缩|不变", "mid|中点"]),
         ("量子引力弦理论十一维紧致化方程是什么？", "QUESTION", []),  # out-of-scope: should honestly flag evidenceInsufficient
     ]
     eval_stu_hdr = {"X-Role": "STUDENT", "X-Student-Id": "student-eval-qa"}
     _, eval_ls, _ = http_json("POST", f"{base}/api/learning/sessions", {"publicationId": pub_id}, eval_stu_hdr)
     eval_ls_id = eval_ls["data"]["sessionId"]
+    start = eval_ls["data"]
+    position = dict(start["currentBookmark"], segmentIndex=script["segments"].index(code_seg),
+                    blockId=code_seg["blockId"], knowledgePoint=code_seg["knowledgePoint"])
+    st, played, _ = http_json("POST", f"{base}/api/learning/sessions/{eval_ls_id}/playback",
+                              {"action": "PLAY", "bookmark": position,
+                               "expectedStateVersion": start["stateVersion"]}, eval_stu_hdr)
+    if st != 200 or played.get("code") != 0 or played["data"]["currentBookmark"] != position:
+        raise RuntimeError("Could not align playback with the selected lecture segment")
     qa_latencies_ms = []
+    qa_errors = []
     qa_passed = 0
     out_of_scope_honest = False
 
@@ -530,7 +586,7 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
                     "blockId": code_seg["blockId"],
                     "blockTitle": code_seg["title"],
                     "knowledgePoint": code_seg["knowledgePoint"],
-                    "segmentIndex": code_seg["orderIndex"],
+                    "segmentIndex": position["segmentIndex"],
                     "sentenceIndex": 0,
                     "spokenSnippet": code_seg["spokenText"][:120],
                     "codeSnippet": "left = mid + 1",
@@ -538,17 +594,31 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
             },
             eval_stu_hdr,
         )
-        qa_latencies_ms.append(ms)
-        if st == 200 and qr.get("code") == 0:
+        if st == 200 and qr.get("code") == 0 and (qr.get("data") or {}).get("answer", "").strip():
+            qa_latencies_ms.append(ms)
             ans = qr["data"].get("answer", "")
             if not expected_keywords:
                 if qr["data"].get("evidenceInsufficient") is True and len(qr["data"].get("citations", [])) == 0:
                     out_of_scope_honest = True
                     qa_passed += 1
-            elif any(kw.lower() in ans.lower() for kw in expected_keywords):
+            elif all(re.search(pattern, ans, re.I) for pattern in expected_keywords):
                 qa_passed += 1
+            else:
+                qa_errors.append(f"{q}: rubric mismatch")
+        else:
+            qa_errors.append(f"{q}: HTTP {st}, code={qr.get('code')}")
 
     qa_rubric_pct = round(qa_passed * 100.0 / len(qa_eval_cases), 2)
+
+    log_status, logs, _ = http_json("GET", f"{base}/api/system/model-logs?projectId={bs_pid}", headers=teacher_hdr)
+    qa_calls = [entry for entry in (logs.get("data") or [])
+                if entry.get("projectId") == bs_pid and entry.get("scene") == "STUDENT_QA"
+                and entry.get("status") == "SUCCESS" and entry.get("modelName")
+                and "mock" not in entry["modelName"].lower()]
+    live_verified = (live_llm and not any(mock_flags.get(key, True) for key in
+                     ("appAiMock", "block2Rag", "block3Chat", "block4Lesson", "block4Code", "block5Runtime"))
+                     and len(qa_latencies_ms) == len(qa_eval_cases) and log_status == 200
+                     and len(qa_calls) >= len(qa_eval_cases))
 
     # 4. API & Async Integration Check
     _, cap_r, _ = http_json("GET", f"{base}/api/fanya/capabilities", headers=teacher_hdr)
@@ -556,7 +626,20 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
     _, openapi_r, _ = http_json("GET", f"{base}/v3/api-docs")
     total_openapi_paths = len(openapi_r.get("paths", {})) if isinstance(openapi_r, dict) else 0
     st_async, async_r, _ = http_json("POST", f"{base}/api/fanya/courses/{pub_id}/script-async", {}, teacher_hdr)
-    async_ok = st_async == 200 and async_r.get("code") == 0 and bool(async_r.get("data", {}).get("taskId"))
+    async_ok = False
+    async_error = None
+    try:
+        if st_async != 200 or async_r.get("code") != 0:
+            raise RuntimeError(f"refresh rejected: {st_async}")
+        result = wait_task(base, async_r["data"]["taskId"], teacher_hdr)
+        st, refreshed, _ = http_json("GET", f"{base}/api/student/courses/{pub_id}", headers=eval_stu_hdr)
+        active = refreshed["data"]["script"]
+        async_ok = (st == 200 and refreshed["code"] == 0 and bool(active["segments"])
+                    and active["scriptId"] != script["scriptId"] and active["scriptId"] == result["scriptId"])
+        if not async_ok:
+            async_error = "Published script differs from completed task"
+    except (KeyError, TypeError, RuntimeError, OSError) as exc:
+        async_error = str(exc)
 
     # 5. Concurrent Users Stress Test (12 concurrent students)
     def run_student_journey(idx: int) -> dict:
@@ -568,7 +651,7 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
             # 1. Catalog
             st, r, ms = http_json("GET", f"{base}/api/student/courses", headers=hdr)
             latencies.append(ms)
-            if st != 200:
+            if st != 200 or r.get("code") != 0:
                 errors.append(f"catalog:{st}")
             # 2. Start session
             st, r, ms = http_json("POST", f"{base}/api/learning/sessions", {"publicationId": pub_id}, hdr)
@@ -578,12 +661,12 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
                 return {"student": sid, "ok": False, "latencies": latencies, "errors": errors}
             ls_id = r["data"]["sessionId"]
             ver = r["data"]["stateVersion"]
-            bm = r["data"]["currentBookmark"]
+            bm = dict(r["data"]["currentBookmark"], offsetMs=350, playbackRate=1.25)
             # 3. Play
             st, r, ms = http_json(
                 "POST",
                 f"{base}/api/learning/sessions/{ls_id}/playback",
-                {"action": "PLAY", "bookmark": bm, "playbackRate": 1.0, "expectedStateVersion": ver},
+                {"action": "PLAY", "bookmark": bm, "playbackRate": bm["playbackRate"], "expectedStateVersion": ver},
                 hdr,
             )
             latencies.append(ms)
@@ -596,6 +679,8 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
                 hdr,
             )
             latencies.append(ms)
+            if st != 200 or r["code"] != 0 or r["data"]["resumeAnchor"] != bm:
+                raise ValueError("Interrupt did not retain the bookmark")
             ver = r["data"]["stateVersion"]
             # 5. Q&A
             st, r, ms = http_json(
@@ -611,7 +696,7 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
                         "publicationId": pub_id,
                         "projectId": bs_pid,
                         "versionId": bs_ver_id,
-                        "scriptId": script["scriptId"],
+                        "scriptId": bm["scriptId"],
                         "blockId": bm["blockId"],
                         "blockTitle": "并发测试块",
                         "knowledgePoint": bm["knowledgePoint"],
@@ -624,8 +709,8 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
                 hdr,
             )
             latencies.append(ms)
-            if st != 200:
-                errors.append(f"qa:{st}")
+            if st != 200 or r.get("code") != 0 or not r["data"].get("answer") or ms > 5000:
+                errors.append(f"qa:{st}/{ms:.0f}ms")
             # 6. Assess NOT_UNDERSTOOD -> supplement + mini-quiz
             st, r, ms = http_json(
                 "POST",
@@ -636,34 +721,37 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
             latencies.append(ms)
             ver = r["data"]["stateVersion"]
             quiz = (r["data"].get("activeSupplement") or {}).get("miniQuiz")
-            if quiz:
-                st, r, ms = http_json(
-                    "POST",
-                    f"{base}/api/learning/sessions/{ls_id}/quiz-submit",
-                    {
-                        "quizId": quiz["quizId"],
-                        "blockId": bm["blockId"],
-                        "selectedKey": quiz["correctKey"],
-                        "expectedStateVersion": ver,
-                    },
-                    hdr,
-                )
-                latencies.append(ms)
-                ver = r["data"]["session"]["stateVersion"]
+            if not quiz or "correctKey" in quiz or "explanation" in quiz:
+                raise ValueError("Missing quiz or solution exposed before submission")
+            # Exercise both right and wrong answers without consuming the answer key.
+            choice = quiz["options"][idx % len(quiz["options"])]["key"]
+            st, r, ms = http_json("POST", f"{base}/api/learning/sessions/{ls_id}/quiz-submit",
+                                   {"quizId": quiz["quizId"], "blockId": bm["blockId"],
+                                    "selectedKey": choice, "expectedStateVersion": ver}, hdr)
+            latencies.append(ms)
+            graded = r["data"]
+            correct = choice == graded["correctKey"]
+            expected_state = "RESUMING" if correct else "SUPPLEMENTING"
+            if (st != 200 or r["code"] != 0 or graded["correct"] != correct
+                    or graded["session"]["state"] != expected_state):
+                errors.append("quiz grading")
+            ver = graded["session"]["stateVersion"]
             # 7. Resume
             st, r, ms = http_json(
                 "POST",
                 f"{base}/api/learning/sessions/{ls_id}/resume",
-                {"skipSupplement": False, "replayCurrentSegment": False, "expectedStateVersion": ver},
+                {"skipSupplement": not correct, "replayCurrentSegment": False, "expectedStateVersion": ver},
                 hdr,
             )
             latencies.append(ms)
-            if st != 200 or r["data"]["state"] != "PLAYING":
+            if st != 200 or r.get("code") != 0 or r["data"]["state"] != "PLAYING":
                 errors.append(f"resume:{st}")
             # 8. Refresh verify
             st, r, ms = http_json("GET", f"{base}/api/learning/sessions/{ls_id}", headers=hdr)
             latencies.append(ms)
-            if st != 200 or r["data"]["studentId"] != sid:
+            if (st != 200 or r["code"] != 0 or r["data"]["studentId"] != sid
+                    or r["data"]["state"] != "PLAYING" or r["data"]["currentBookmark"] != bm
+                    or r["data"].get("resumeAnchor") is not None):
                 errors.append(f"refresh:{st}")
             return {"student": sid, "ok": len(errors) == 0, "latencies": latencies, "errors": errors}
         except Exception as exc:
@@ -681,7 +769,8 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "targetBaseUrl": base,
         "environment": {
-            "liveDeepSeekApi": live_llm,
+            "nonMockAdapter": live_llm,
+            "mockFlags": mock_flags,
             "liveBlock2Rag": live_rag,
             "ttsConfigured": bool(tts_info.get("configured")),
             "ttsProvider": tts_info.get("provider", "browser-fallback"),
@@ -708,33 +797,37 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
                 "passed": parse_success == len(corpus) and max(parse_latencies_s or [999]) <= 120.0,
             },
             "knowledgePointRecognition": {
-                "target": ">= 80%",
+                "target": "precision and recall >= 80%",
                 "groundTruthTotal": kp_total,
                 "matched": kp_matched,
-                "accuracyPercent": kp_accuracy_pct,
-                "passed": kp_accuracy_pct >= 80.0,
+                "recallPercent": kp_accuracy_pct,
+                "precisionPercent": kp_precision,
+                "passed": live_rag and kp_accuracy_pct >= 80.0 and kp_precision >= 80.0,
             },
             "qaLatencyAndAccuracy": {
                 "targetLatency": "<= 5000ms",
                 "targetAccuracy": ">= 85%",
-                "mode": "LIVE_DEEPSEEK_API" if live_llm else "OFFLINE_DETERMINISTIC_MOCK",
+                "mode": "NON_MOCK_ADAPTER" if live_llm else "OFFLINE_DETERMINISTIC_MOCK",
                 "p50Ms": round(percentile(qa_latencies_ms, 50), 2),
                 "p95Ms": round(percentile(qa_latencies_ms, 95), 2),
                 "maxMs": round(max(qa_latencies_ms or [0]), 2),
                 "rubricMatchPercent": qa_rubric_pct,
                 "outOfScopeEvidenceHonestyPassed": out_of_scope_honest,
-                "liveLlmAccuracyVerified": live_llm,
-                "note": (
-                    "实测于真实 DeepSeek API"
-                    if live_llm
-                    else "当前环境未注入 AI_API_KEY，答疑耗时与规则覆盖率系本地确定性适配器实测结果；真实云端 DeepSeek 准确率需配置 AI_API_KEY 后复跑本脚本确认。"
-                ),
+                "liveLlmAccuracyVerified": live_verified,
+                "successfulModelCalls": len(qa_calls),
+                "observedModels": sorted({entry["modelName"] for entry in qa_calls}),
+                "successfulAnswers": len(qa_latencies_ms),
+                "totalQuestions": len(qa_eval_cases),
+                "errors": qa_errors,
+                "passed": qa_passes(qa_latencies_ms, len(qa_eval_cases), qa_passed, out_of_scope_honest),
+                "note": "非模拟适配器，需另外核实实际供应商。" if live_llm else "离线模拟，不证明云端效果。",
             },
             "apiAndAsyncIntegration": {
                 "target": ">= 10 functional APIs + async",
                 "fanyaManifestEndpoints": len(fanya_endpoints),
                 "openApiTotalPaths": total_openapi_paths,
                 "asyncScriptRefreshVerified": async_ok,
+                "error": async_error,
                 "passed": len(fanya_endpoints) >= 10 and total_openapi_paths >= 10 and async_ok,
             },
             "concurrency": {
@@ -752,32 +845,31 @@ def run_benchmark(base_url: str, corpus_dir: Path, report_dir: Path, concurrent_
         },
     }
 
+    report["passed"] = accepted(report, False)
     report_dir.mkdir(parents=True, exist_ok=True)
     json_path = report_dir / "latest-report.json"
     md_path = report_dir / "latest-report.md"
     json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
     m = report["metrics"]
-    md = f"""# A12 性能与准确率实测评测报告
-
-- **评测时间 (UTC)**：{report['timestamp']}
-- **目标服务**：`{base}`
-- **运行模式**：`liveDeepSeekApi={live_llm}` | `liveBlock2Rag={live_rag}` | `ttsConfigured={bool(tts_info.get('configured'))}` (`{tts_info.get('provider')}`)
-
-| A12 官方指标 | 目标要求 | 实测结果 | 达标/状态 |
-|---|---|---|---|
-| 课件解析样本集 | ≥ 100 份（覆盖文、理、工） | {m['corpusSamples']['actualTotal']} 份（文科 {cat_counts['文科']} / 理科 {cat_counts['理科']} / 工科 {cat_counts['工科']}，含 docx/pptx/md） | {'✅ 达标' if m['corpusSamples']['passed'] else '❌ 未达标'} |
-| 单份课件解析响应时间 | ≤ 120s / 份 | 成功 {m['coursewareParseLatency']['successCount']}/{len(corpus)}；P50={m['coursewareParseLatency']['p50Sec']}s，P95={m['coursewareParseLatency']['p95Sec']}s，Max={m['coursewareParseLatency']['maxSec']}s（共切片 {total_chunks} 条） | {'✅ 达标' if m['coursewareParseLatency']['passed'] else '❌ 未达标'} |
-| 知识点识别准确率 | ≥ 80% | {m['knowledgePointRecognition']['matched']}/{m['knowledgePointRecognition']['groundTruthTotal']} = **{m['knowledgePointRecognition']['accuracyPercent']}%** | {'✅ 达标' if m['knowledgePointRecognition']['passed'] else '❌ 未达标'} |
-| 问答响应时间 | ≤ 5000ms | P50={m['qaLatencyAndAccuracy']['p50Ms']}ms，P95={m['qaLatencyAndAccuracy']['p95Ms']}ms，Max={m['qaLatencyAndAccuracy']['maxMs']}ms | {'✅ 达标（离线实测）' if not live_llm else '✅ 达标（真实DeepSeek实测）'} |
-| 答案准确率 | ≥ 85% | 规则/事实覆盖 {m['qaLatencyAndAccuracy']['rubricMatchPercent']}%；超纲诚实拒造引用={'PASS' if out_of_scope_honest else 'FAIL'} | {'✅ 真实大模型已验证' if live_llm else '⚠️ 离线适配器已测；真实 DeepSeek API 待注入 AI_API_KEY 复测'} |
-| 功能接口与异步集成 | ≥ 10 个 + 异步支持 | OpenAPI 共 **{total_openapi_paths}** 个路径，泛雅清单 {len(fanya_endpoints)} 个，异步脚本刷新={'PASS' if async_ok else 'FAIL'} | {'✅ 达标' if m['apiAndAsyncIntegration']['passed'] else '❌ 未达标'} |
-| 并发访问能力 | ≥ 10 人并发 | **{conc_passed}/{concurrent_users}** 并发全闭环通过（共 {len(all_conc_lat)} 请求，总耗时 {m['concurrency']['wallTimeSec']}s，P95={m['concurrency']['p95Ms']}ms，Max={m['concurrency']['maxMs']}ms） | {'✅ 达标' if m['concurrency']['passed'] else '❌ 未达标'} |
-
-> **诚实声明**：{m['qaLatencyAndAccuracy']['note']}
-"""
-    md_path.write_text(md, encoding="utf-8")
-    print(f"[A12 Benchmark] Report written to {md_path}")
+    qa = m["qaLatencyAndAccuracy"]
+    summary = {
+        "corpusSamples": ("样本数 ≥100，覆盖文理工", len(corpus)),
+        "coursewareParseLatency": ("解析全部成功，单份 ≤120s", f"{parse_success}/{len(corpus)}，最长 {m['coursewareParseLatency']['maxSec']}s"),
+        "knowledgePointRecognition": ("章节知识点精确率和召回率均 ≥80%", f"精确率 {kp_precision}%，召回率 {kp_accuracy_pct}%"),
+        "qaLatencyAndAccuracy": ("问答全部成功，最长 ≤5s，规则命中 ≥85%，超纲不编造", f"成功 {len(qa_latencies_ms)}/{len(qa_eval_cases)}，最长 {qa['maxMs']}ms，命中 {qa_rubric_pct}%，超纲 {out_of_scope_honest}"),
+        "apiAndAsyncIntegration": ("接口 ≥10，刷新完成并可读", f"OpenAPI {total_openapi_paths}，泛雅 {len(fanya_endpoints)}，刷新 {async_ok}"),
+        "concurrency": ("至少 10 人全部完成", f"{conc_passed}/{concurrent_users}，P95 {m['concurrency']['p95Ms']}ms"),
+    }
+    lines = ["# A12 验收报告", "", report["timestamp"], "", qa["note"], "",
+             "| 验收条件 | 实测 | 结果 |", "|---|---|---|"]
+    for key, (label, value) in summary.items():
+        lines.append(f"| {label} | {value} | {'通过' if m[key]['passed'] else '未通过'} |")
+    lines += ["", f"问答成功调用日志 {len(qa_calls)} 条，模型 {', '.join(qa['observedModels']) or '未验证'}。",
+              f"真实调用核验{'通过' if live_verified else '未通过'}。"]
+    lines += ["", "正式 A12 验收" + ("通过" if accepted(report, False) else "未通过")]
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
     return report
 
 
@@ -785,18 +877,19 @@ def main():
     parser = argparse.ArgumentParser(description="Run A12 performance, accuracy, and concurrency benchmark")
     parser.add_argument("--base-url", default="http://127.0.0.1:18086", help="Running backend base URL")
     parser.add_argument("--users", type=int, default=12, help="Concurrent student users (default: 12)")
+    parser.add_argument("--offline", action="store_true", help="Allow mock answers for a local regression only")
+    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
-    root = Path(__file__).resolve().parent
-    report = run_benchmark(args.base_url, root / "corpus", root, args.users)
-    m = report["metrics"]
-    ok = (
-        m["corpusSamples"]["passed"]
-        and m["coursewareParseLatency"]["passed"]
-        and m["knowledgePointRecognition"]["passed"]
-        and m["apiAndAsyncIntegration"]["passed"]
-        and m["concurrency"]["passed"]
-    )
-    sys.exit(0 if ok else 1)
+    try:
+        report = run_benchmark(args.base_url, args.output / "corpus", args.output, args.users)
+    except (RuntimeError, OSError, KeyError, ValueError, IndexError, TypeError, http.client.HTTPException) as exc:
+        args.output.mkdir(parents=True, exist_ok=True)
+        failure = {"timestamp": datetime.now(timezone.utc).isoformat(), "passed": False,
+                   "error": f"{type(exc).__name__}: {exc}"}
+        (args.output / "latest-report.json").write_text(json.dumps(failure, ensure_ascii=False), encoding="utf-8")
+        (args.output / "latest-report.md").write_text("# A12 未通过\n\n" + failure["error"], encoding="utf-8")
+        raise SystemExit(failure["error"]) from exc
+    sys.exit(0 if accepted(report, args.offline) else 1)
 
 
 if __name__ == "__main__":

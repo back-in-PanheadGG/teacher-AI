@@ -1,12 +1,20 @@
 {
-  "timestamp": "2026-12-23T15:37:42.361095+00:00",
-  "targetBaseUrl": "http://127.0.0.1:18086",
+  "timestamp": "2026-12-27T11:10:46.133693+00:00",
+  "targetBaseUrl": "http://127.0.0.1:37532",
   "environment": {
-    "liveDeepSeekApi": false,
+    "nonMockAdapter": true,
+    "mockFlags": {
+      "appAiMock": false,
+      "block2Rag": false,
+      "block3Chat": false,
+      "block4Lesson": false,
+      "block4Code": false,
+      "block5Runtime": false
+    },
     "liveBlock2Rag": true,
     "ttsConfigured": false,
     "ttsProvider": "browser-fallback",
-    "chatModel": "mock-llm-v1"
+    "chatModel": "deepseek-chat"
   },
   "metrics": {
     "corpusSamples": {
@@ -28,38 +36,48 @@
       "target": "<= 120s / doc",
       "successCount": 105,
       "failedCount": 0,
-      "totalChunksIndexed": 315,
-      "minSec": 0.0214,
-      "p50Sec": 0.0662,
-      "p95Sec": 0.105,
-      "maxSec": 0.3754,
-      "meanSec": 0.0721,
+      "totalChunksIndexed": 420,
+      "minSec": 0.1688,
+      "p50Sec": 0.2507,
+      "p95Sec": 0.3282,
+      "maxSec": 0.8328,
+      "meanSec": 0.2621,
       "passed": true
     },
     "knowledgePointRecognition": {
-      "target": ">= 80%",
+      "target": "precision and recall >= 80%",
       "groundTruthTotal": 315,
       "matched": 315,
-      "accuracyPercent": 100.0,
+      "recallPercent": 100.0,
+      "precisionPercent": 100.0,
       "passed": true
     },
     "qaLatencyAndAccuracy": {
       "targetLatency": "<= 5000ms",
       "targetAccuracy": ">= 85%",
-      "mode": "OFFLINE_DETERMINISTIC_MOCK",
-      "p50Ms": 7.23,
-      "p95Ms": 24.42,
-      "maxMs": 24.42,
-      "rubricMatchPercent": 83.33,
+      "mode": "NON_MOCK_ADAPTER",
+      "p50Ms": 2180.22,
+      "p95Ms": 3362.82,
+      "maxMs": 3362.82,
+      "rubricMatchPercent": 100.0,
       "outOfScopeEvidenceHonestyPassed": true,
-      "liveLlmAccuracyVerified": false,
-      "note": "当前环境未注入 AI_API_KEY，答疑耗时与规则覆盖率系本地确定性适配器实测结果；真实云端 DeepSeek 准确率需配置 AI_API_KEY 后复跑本脚本确认。"
+      "liveLlmAccuracyVerified": true,
+      "successfulModelCalls": 6,
+      "observedModels": [
+        "deepseek-chat"
+      ],
+      "successfulAnswers": 6,
+      "totalQuestions": 6,
+      "errors": [],
+      "passed": true,
+      "note": "非模拟适配器，需另外核实实际供应商。"
     },
     "apiAndAsyncIntegration": {
       "target": ">= 10 functional APIs + async",
       "fanyaManifestEndpoints": 16,
-      "openApiTotalPaths": 56,
+      "openApiTotalPaths": 61,
       "asyncScriptRefreshVerified": true,
+      "error": null,
       "passed": true
     },
     "concurrency": {
@@ -67,12 +85,13 @@
       "concurrentUsers": 12,
       "succeededUsers": 12,
       "totalRequests": 108,
-      "wallTimeSec": 0.259,
-      "p50Ms": 16.08,
-      "p95Ms": 75.77,
-      "maxMs": 82.11,
+      "wallTimeSec": 6.668,
+      "p50Ms": 51.72,
+      "p95Ms": 3408.46,
+      "maxMs": 4429.62,
       "errors": [],
       "passed": true
     }
-  }
+  },
+  "passed": true
 }

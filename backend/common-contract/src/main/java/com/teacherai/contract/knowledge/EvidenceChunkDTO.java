@@ -8,5 +8,11 @@ public record EvidenceChunkDTO(
         int chunkIndex,
         String content,
         String sourceLocator,
-        double score
-) {}
+        double score,
+        String sectionTitle
+) {
+    public EvidenceChunkDTO(String chunkId, String materialId, String materialName, int chunkIndex,
+                            String content, String sourceLocator, double score) {
+        this(chunkId, materialId, materialName, chunkIndex, content, sourceLocator, score, null);
+    }
+}

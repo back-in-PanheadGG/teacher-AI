@@ -132,7 +132,7 @@ public class KnowledgeRetrievalServiceImpl implements KnowledgeRetrievalService 
                     chunk.chunkIndex(),
                     chunk.content(),
                     chunk.sourceLocator(),
-                    round(item.score())
+                    round(item.score()), chunk.sectionTitle()
             ));
         }
 

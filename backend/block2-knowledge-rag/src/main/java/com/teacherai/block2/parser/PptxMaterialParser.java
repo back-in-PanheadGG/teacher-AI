@@ -54,7 +54,7 @@ public class PptxMaterialParser implements MaterialParser {
                 }
                 StringBuilder body = new StringBuilder();
                 if (slideTitle.text() != null) {
-                    body.append(slideTitle.text()).append('\n');
+                    body.append(TextNormalizer.normalize(slideTitle.shape().getText())).append('\n');
                 }
                 // 跳过标题形状，避免标题被拼两次（会让切片开头的标题重复、污染关键词权重）
                 appendShapeText(slide.getShapes(), body, slideTitle.shape());
@@ -89,7 +89,7 @@ public class PptxMaterialParser implements MaterialParser {
      * @param text  标题文本（可能为 null）
      * @param shape 标题所在的形状；{@code appendShapeText} 靠它跳过重复拼接
      */
-    private record SlideTitle(String text, XSLFShape shape) {
+    private record SlideTitle(String text, XSLFTextShape shape) {
     }
 
     /** 优先取占位符为标题的形状，退化时取首个非占位符文本形状。 */
@@ -112,7 +112,9 @@ public class PptxMaterialParser implements MaterialParser {
             }
         }
         if (fallback != null) {
-            return new SlideTitle(TextNormalizer.singleLine(fallback.getText()), fallback);
+            // A free-form text box can hold both a heading and the slide body.
+            String heading = TextNormalizer.normalize(fallback.getText()).lines().findFirst().orElseThrow();
+            return new SlideTitle(heading, fallback);
         }
         return new SlideTitle(null, null);
     }

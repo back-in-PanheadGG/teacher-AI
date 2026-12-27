@@ -70,6 +70,7 @@ public final class LearningContracts {
             String text) {
     }
 
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public record MiniQuizDTO(
             String quizId,
             String knowledgePoint,

@@ -263,11 +263,18 @@ class SmartCourseEndToEndIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.state").value("SUPPLEMENTING"))
                 .andExpect(jsonPath("$.data.activeSupplement.miniQuiz.quizId").isNotEmpty())
+                .andExpect(jsonPath("$.data.activeSupplement.miniQuiz.correctKey").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.data.activeSupplement.miniQuiz.explanation").doesNotHaveJsonPath())
                 .andReturn();
         JsonNode suppSession = data(assessRes);
         ver = suppSession.path("stateVersion").asLong();
         String quizId = suppSession.path("activeSupplement").path("miniQuiz").path("quizId").asString();
-        String correctKey = suppSession.path("activeSupplement").path("miniQuiz").path("correctKey").asString();
+        mockMvc.perform(get("/api/learning/sessions/{id}", learnSessionId)
+                        .header("X-Role", "STUDENT").header("X-Student-Id", "student-e2e-alice"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeSupplement.miniQuiz.quizId").value(quizId))
+                .andExpect(jsonPath("$.data.activeSupplement.miniQuiz.correctKey").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.data.activeSupplement.miniQuiz.explanation").doesNotHaveJsonPath());
 
         MvcResult quizRes = mockMvc.perform(post("/api/learning/sessions/{id}/quiz-submit", learnSessionId)
                         .header("X-Role", "STUDENT")
@@ -276,7 +283,7 @@ class SmartCourseEndToEndIntegrationTest {
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "quizId", quizId,
                                 "blockId", codeSeg.path("blockId").asString(),
-                                "selectedKey", correctKey,
+                                "selectedKey", "B",
                                 "expectedStateVersion", ver))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.correct").value(true))

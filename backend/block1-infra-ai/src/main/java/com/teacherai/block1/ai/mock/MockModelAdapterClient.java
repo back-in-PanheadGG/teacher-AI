@@ -108,6 +108,7 @@ public class MockModelAdapterClient implements ModelAdapterClient {
                     **结论** 在升序数组中用闭区间 [left, right] 查找目标，循环条件是 left <= right。
                     **原因** 若 nums[mid] < target，索引不超过 mid 的值都太小，所以令 left = mid + 1。若中点值太大，就令 right = mid - 1。相等时直接返回 mid。
                     **反例** 在 [2, 5] 中找 5，left=0，right=1，向下取整得到 mid=0。写成 left = mid 会重复同一区间，导致死循环。改用 mid+1 后下一轮就能命中下标 1。
+                    **前提与复杂度** 数组必须有序。每轮排除约一半候选元素，最坏时间复杂度为 O(log n)，迭代版额外空间为 O(1)。
                     **自检** 每次未命中都要缩小区间，当 left > right 时说明目标不存在。""";
         }
         if (isNonProgramming(question) || question.contains("意象") || question.contains("比喻")

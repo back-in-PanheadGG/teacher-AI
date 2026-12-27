@@ -1,42 +1,41 @@
-# A12 性能、准确率与并发评测方案
+# A12 验收
 
-本目录提供可重复执行的 A12 官方指标评测工具，不编造任何数据，所有结果均基于真实 HTTP 请求、真实 Block 2 文档解析与真实数据库/状态机执行得出。
+脚本只连接本机回环地址。使用 Python 3.10+，无需第三方包。运行会创建项目、上传课件、发布课程并写入学习记录。使用独立验收库，在线运行会调用配置的模型并产生用量。
 
-## 评测内容
+## 正式验收
 
-1. **105 份多学科课件解析样本集（文科 35 + 理科 35 + 工科 35）**：自动生成真实 `.docx` / `.pptx` / `.md` 课件与 `ground_truth.json` 标注，逐份上传至 Block 2 真实解析与向量索引流水线，统计单份解析响应时间（Min / P50 / P95 / Max）。
-2. **知识点识别准确率**：对照 105 份课件的 315 个标注知识点，统计真实切片与标题提取覆盖率（目标 ≥ 80%）。
-3. **实时答疑响应时间与引用忠实度**：在已发布的二分查找课程中执行多轮问答与超纲问题测试，统计端到端延迟（目标 ≤ 5s）与“证据不足不伪造来源”检查；报告中明确区分本地确定性模式与真实 DeepSeek API 模式。
-4. **开放接口与异步集成验证**：核验 `/v3/api-docs`、`/api/fanya/capabilities`（目标 ≥ 10 个）与 `/api/fanya/courses/{id}/script-async` 异步任务链路。
-5. **12 人并发访问压测**：12 个独立学生线程并发走完「选课 → 启动学习 → 播放 → 打断 → 答疑 → 评估补讲 → 小测 → 续接 → 刷新恢复」全流程（目标 ≥ 10 人并发）。
+按[部署指南](../../docs/deployment-and-env.md)设置独立的 MySQL、模型及身份密钥。在仓库根目录执行。验收环境需要 OpenAPI 以核对接口数量，生产部署保持关闭。签名密钥只供本地测试签发短期身份，不写入报告。
 
-## 复现步骤
+~~~powershell
+$env:SWAGGER_ENABLED = "true"
+$env:A12_SIGNING_SECRET = $env:AUTH_SIGNING_SECRET
+docker compose up -d --build --wait
+python -X utf8 eval/a12-benchmark/run_a12_benchmark.py --base-url http://127.0.0.1:8080 --users 12 --output eval/a12-benchmark/results/live
+~~~
 
-### 1. 启动后端服务（关闭 Block 2/3/4 Mock）
+默认要求所有指标通过、所有 Mock 关闭，且在本次新建的项目中查到每道题对应的非模拟成功调用数量。真实供应商仍需与部署配置核对。重点检查输出的 latest-report.json 和 latest-report.md，返回码非零表示未通过。服务不可用或任务失败也会覆盖指定目录中的旧结果。
 
-```powershell
-cd backend
-mvn -B -DskipTests package
-java -jar app-bootstrap/target/app-bootstrap-0.0.1-SNAPSHOT.jar `
-  --server.port=18086 `
-  --server.address=127.0.0.1 `
-  --teacherai.mock.block2-rag=false `
-  --teacherai.mock.block3-chat=false `
-  --teacherai.mock.block4-lesson=false
-```
+## 离线回归
 
-如需实测 **真实 DeepSeek 云端 API 答案准确率**，先注入环境变量并追加 `--teacherai.mock.block1-ai=false --app.ai.mock=false`：
+另开终端，清除 A12_SIGNING_SECRET。运行以下命令启动内存库并开启真实资料、编排、版本与调试模块，保留模拟模型。
 
-```powershell
-$env:AI_API_KEY="sk-your-deepseek-key"
-$env:AI_BASE_URL="https://api.deepseek.com/v1"
-$env:AI_CHAT_MODEL="deepseek-chat"
-```
+~~~powershell
+mvn -B -f backend/pom.xml clean package
+java -jar backend/app-bootstrap/target/app-bootstrap-0.0.1-SNAPSHOT.jar --server.port=18086 --server.address=127.0.0.1 --teacherai.mock.block2-rag=false --teacherai.mock.block3-chat=false --teacherai.mock.block4-lesson=false --teacherai.mock.block5-runtime=false
+~~~
 
-### 2. 运行评测脚本
+在另一个未配置验收签名的终端执行。
 
-```powershell
-python eval/a12-benchmark/run_a12_benchmark.py --base-url http://127.0.0.1:18086 --users 12
-```
+~~~powershell
+python -B -m unittest discover -s eval/a12-benchmark
+python -X utf8 eval/a12-benchmark/run_a12_benchmark.py --base-url http://127.0.0.1:18086 --users 12 --offline --output eval/a12-benchmark/results/offline
+~~~
 
-脚本执行完毕将在当前目录生成 `latest-report.json` 与 `latest-report.md`。
+--offline 仅让模拟模型的本地回归在全部功能指标通过时返回 0。报告中的 passed 始终表示正式验收。
+
+## 判定范围
+
+- 105 份合成课件覆盖文、理、工和 DOCX、PPTX、Markdown。每份必须在 120 秒内就绪。按文档比较解析器返回的章节标题集合和 315 个标注，排除文档总标题，精确率及召回率均需达到 80%。此项衡量显式标题抽取，不能推断无标题课件的语义识别能力。
+- 6 道二分查找相关及超纲问答均需业务成功，最慢完整应答不超过 5 秒，规则命中率至少 85%，超纲题必须标记证据不足且无引用。样本量有限，规则命中率不能代替独立人工评审。
+- 泛雅清单和 OpenAPI 路径数均至少 10。刷新任务须成功，新脚本 ID 与学生可读版本一致。
+- 至少 10 名学生全部完成学习、打断、问答、补讲、提交、续接和刷新。各自使用会话书签，测试选择公开选项并检查判分结果。答错时跳过补讲，答对时正常续接。刷新后核对身份、状态和完整书签。

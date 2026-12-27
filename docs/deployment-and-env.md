@@ -119,7 +119,22 @@ java -jar backend/app-bootstrap/target/app-bootstrap-0.0.1-SNAPSHOT.jar --spring
 - `GET /api/audio/status`：查询独立云端 ASR 语音转写配置与可用状态（与实际调用共享校验逻辑）。
 - `GET /api/tts/status`：查询云端 TTS 配置、实时可用性与降级原因。
 
+### 全栈 Docker Compose
+
+默认使用 prod、签名身份和 Node 24 构建，关闭演示账号、演示项目及 Swagger。先按上文设置数据库口令、模型密钥与签名密钥，再执行以下命令。教师和学生须通过学校登录系统提供的有效身份进入。前端的演示开关在构建时生效，改变后要重新构建镜像。
+
+```powershell
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose ps
+```
+
+本地演示请使用方式 1。正式部署请保存数据库及 storage 卷。直接启动宿主机 JAR 时要按方式 3 单独设置生产参数。
+
 ## 五、测试与 A12 指标复现命令
+
+详见 [A12 验收步骤](../eval/a12-benchmark/README.md)。验收实例需要额外开启 OpenAPI，生产实例保持关闭。
+
 
 ```powershell
 # 后端全量单测 + 架构守卫 + 交付验收集成测试
