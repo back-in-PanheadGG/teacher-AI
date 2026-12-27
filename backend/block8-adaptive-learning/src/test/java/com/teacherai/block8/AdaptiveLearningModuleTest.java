@@ -263,8 +263,18 @@ class AdaptiveLearningModuleTest {
         MiniQuizDTO quiz = supp.activeSupplement().miniQuiz();
         assertNotNull(quiz);
 
+        assertNull(quiz.correctKey());
+        assertNull(quiz.explanation());
+        var wrong = service.submitQuiz(s.sessionId(),
+                new QuizSubmitRequest(quiz.quizId(), "blk-code", "A", supp.stateVersion()));
+        assertFalse(wrong.correct());
+        assertEquals(LearningState.SUPPLEMENTING, wrong.session().state());
+        assertNull(wrong.session().activeSupplement().miniQuiz().correctKey());
+        assertTrue(wrong.session().masteryList().stream()
+                .anyMatch(m -> "blk-code".equals(m.blockId()) && m.status() == MasteryStatus.NEEDS_REVIEW));
+
         QuizSubmitResponse resp = service.submitQuiz(s.sessionId(),
-                new QuizSubmitRequest(quiz.quizId(), "blk-code", quiz.correctKey(), supp.stateVersion()));
+                new QuizSubmitRequest(quiz.quizId(), "blk-code", "B", wrong.session().stateVersion()));
         assertTrue(resp.correct());
         assertTrue(resp.recommendedResume());
         assertEquals(LearningState.RESUMING, resp.session().state());

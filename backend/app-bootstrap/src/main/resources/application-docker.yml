@@ -37,9 +37,9 @@ app:
   sandbox:
     python: ${SANDBOX_PYTHON:python3}
   infra:
-    auth-mode: ${AUTH_MODE:demo}
-    allow-demo-fallback: ${ALLOW_DEMO_FALLBACK:true}
-    require-auth-header: ${REQUIRE_AUTH_HEADER:false}
-    seed-demo-project: ${SEED_DEMO_PROJECT:true}
+    auth-mode: ${AUTH_MODE:signed}
+    allow-demo-fallback: ${ALLOW_DEMO_FALLBACK:false}
+    require-auth-header: ${REQUIRE_AUTH_HEADER:true}
+    seed-demo-project: ${SEED_DEMO_PROJECT:false}
     storage-root: ${STORAGE_ROOT:/app/storage}
     cors-allowed-origins: ${FANYA_ALLOWED_ORIGINS:http://localhost:*,http://127.0.0.1:*}

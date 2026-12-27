@@ -22,6 +22,9 @@ public class TextMaterialParser implements MaterialParser {
     /** 单个解析段落覆盖的行数。 */
     private static final int LINES_PER_SEGMENT = 60;
 
+    private static final java.util.regex.Pattern HEADING =
+            java.util.regex.Pattern.compile(" {0,3}#{1,6}\\s+(.+)");
+
     private static final Set<String> EXTENSIONS = Set.of(
             "txt", "md", "markdown", "csv", "log", "tex",
             "java", "py", "js", "ts", "vue", "c", "cpp", "h", "hpp", "cs", "go", "rs", "kt",
@@ -47,8 +50,22 @@ public class TextMaterialParser implements MaterialParser {
         }
         String[] lines = normalized.split("\n", -1);
         List<ParsedSegment> segments = new ArrayList<>();
-        for (int start = 0; start < lines.length; start += LINES_PER_SEGMENT) {
-            int end = Math.min(lines.length, start + LINES_PER_SEGMENT);
+        boolean markdown = "md".equalsIgnoreCase(extension) || "markdown".equalsIgnoreCase(extension);
+        String section = null;
+        int end;
+        for (int start = 0; start < lines.length; start = end) {
+            end = Math.min(lines.length, start + LINES_PER_SEGMENT);
+            if (markdown) {
+                for (int line = start; line < end; line++) {
+                    var heading = HEADING.matcher(lines[line]);
+                    if (!heading.matches()) continue;
+                    if (line > start) {
+                        end = line;
+                        break;
+                    }
+                    section = TextNormalizer.truncate(heading.group(1).strip(), TextNormalizer.MAX_TITLE_LENGTH);
+                }
+            }
             StringBuilder sb = new StringBuilder();
             for (int i = start; i < end; i++) {
                 if (!lines[i].isBlank()) {
@@ -60,7 +77,7 @@ public class TextMaterialParser implements MaterialParser {
                 continue;
             }
             String locator = SourceLocator.lines(start + 1, end);
-            segments.add(new ParsedSegment(block, locator, null));
+            segments.add(new ParsedSegment(block, locator, section));
         }
         if (segments.isEmpty()) {
             throw new MaterialParseException("文本资料中没有有效正文");

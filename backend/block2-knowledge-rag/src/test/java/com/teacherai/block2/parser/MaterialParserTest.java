@@ -25,6 +25,27 @@ class MaterialParserTest {
     @TempDir
     Path tempDir;
 
+    @Test
+    void markdownSectionsKeepTheirOwnTitleAndLineRange() throws IOException {
+        Path file = Files.writeString(tempDir.resolve("lesson.md"), "# 章节\n导言\n## 边界\n正文\n## 复杂度\n结论");
+        var sections = new TextMaterialParser().parse(file, "md").segments();
+        assertThat(sections).extracting(ParsedSegment::sectionTitle).containsExactly("章节", "边界", "复杂度");
+        assertThat(sections.get(1).sourceLocator()).isEqualTo(SourceLocator.lines(3, 4));
+    }
+
+    @Test
+    void singleTextBoxUsesFirstLineAsHeadingAndRetainsTheBodyOnce() throws IOException {
+        Path file = tempDir.resolve("single.pptx");
+        try (var deck = new org.apache.poi.xslf.usermodel.XMLSlideShow();
+             var out = Files.newOutputStream(file)) {
+            deck.createSlide().createTextBox().setText("章节标题\n正文内容");
+            deck.write(out);
+        }
+        var page = new PptxMaterialParser().parse(file, "pptx").segments().getFirst();
+        assertThat(page.sectionTitle()).isEqualTo("章节标题");
+        assertThat(page.text()).containsOnlyOnce("章节标题").containsOnlyOnce("正文内容");
+    }
+
     private Path writeFile(String fileName, byte[] content) throws IOException {
         Path file = tempDir.resolve(fileName);
         Files.write(file, content);

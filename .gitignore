@@ -35,3 +35,5 @@ frontend/.env.local
 
 # Generated A12 benchmark corpus binaries (reproducible via run_a12_benchmark.py)
 eval/a12-benchmark/corpus/
+eval/a12-benchmark/results/
+eval/a12-benchmark/__pycache__/

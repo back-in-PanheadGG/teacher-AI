@@ -148,7 +148,22 @@ java -jar backend/app-bootstrap/target/app-bootstrap-0.0.1-SNAPSHOT.jar --spring
   - **SSRF 与重定向防护**：默认仅允许 `https://` 公网地址，对 DNS 解析的全部 IP 拦截回环、内网（`10/8`、`172.16/12`、`192.168/16`）、链路本地/云元数据（`169.254.169.254`）、组播、IPv6 ULA（`fc00::/7`）及 `localhost`/`*.local`/`*.internal`/Docker 无点短主机名；测试客户端强制 `Redirect.NEVER` 且脱敏网络异常信息。
   - **并发与落盘安全**：通过不可变快照 `EffectiveChatEndpoint` 原子发布 `(provider, baseUrl, apiKey, chatModel)` 消除并发撕裂读；POSIX 文件系统自动以 `0700` 目录与 `0600` 文件权限落盘。
 
+### 全栈 Docker Compose
+
+默认使用 prod、签名身份和 Node 24 构建，关闭演示账号、演示项目及 Swagger。先按上文设置数据库口令、模型密钥与签名密钥，再执行以下命令。教师和学生须通过学校登录系统提供的有效身份进入。前端的演示开关在构建时生效，改变后要重新构建镜像。
+
+```powershell
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose ps
+```
+
+本地演示请使用方式 1。正式部署请保存数据库及 storage 卷。直接启动宿主机 JAR 时要按方式 3 单独设置生产参数。
+
 ## 五、测试与 A12 指标复现命令
+
+详见 [A12 验收步骤](../eval/a12-benchmark/README.md)。验收实例需要额外开启 OpenAPI，生产实例保持关闭。
+
 
 ```powershell
 # 后端全量单测 + 架构守卫 + 交付验收集成测试

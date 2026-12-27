@@ -146,7 +146,7 @@ public class MaterialService {
         List<EvidenceChunkDTO> items = chunkPage.getContent().stream()
                 .map(chunk -> new EvidenceChunkDTO(
                         chunk.getChunkId(), chunk.getMaterialId(), material.getFileName(),
-                        chunk.getChunkIndex(), chunk.getContent(), chunk.getSourceLocator(), 0.0))
+                        chunk.getChunkIndex(), chunk.getContent(), chunk.getSourceLocator(), 0.0, chunk.getSectionTitle()))
                 .toList();
         return new PageResult<>(items, chunkPage.getTotalElements(), safePage, safeSize);
     }

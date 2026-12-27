@@ -36,7 +36,7 @@ services:
         condition: service_healthy
     environment:
       TZ: Asia/Shanghai
-      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-teacher_ai}?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
       SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-teacher_ai}
       SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?请先配置强口令 SPRING_DATASOURCE_PASSWORD}
@@ -59,18 +59,17 @@ services:
       TTS_API_KEY: ${TTS_API_KEY:-}
       TTS_MODEL: ${TTS_MODEL:-tts-1}
       TTS_VOICE: ${TTS_VOICE:-zh-CN-XiaoxiaoNeural}
-      # 以下安全与鉴权参数仅在显式配置时透传，避免覆盖 application-docker.yml / application-prod.yml 各自的 Profile 默认值
-      AUTH_MODE:
-      AUTH_SIGNING_SECRET:
-      FANYA_SIGNING_SECRET:
-      TRUSTED_GATEWAY_SECRET:
-      TRUSTED_GATEWAY_IPS:
-      ALLOW_DEMO_FALLBACK:
-      REQUIRE_AUTH_HEADER:
-      SEED_DEMO_PROJECT:
-      SWAGGER_ENABLED:
-      AI_RUNTIME_CONFIG_MUTABLE:
-      AI_RUNTIME_CONFIG_ADMIN_TEACHER_IDS:
+      AUTH_MODE: ${AUTH_MODE:-signed}
+      AUTH_SIGNING_SECRET: ${AUTH_SIGNING_SECRET:-}
+      FANYA_SIGNING_SECRET: ${FANYA_SIGNING_SECRET:-}
+      TRUSTED_GATEWAY_SECRET: ${TRUSTED_GATEWAY_SECRET:-}
+      TRUSTED_GATEWAY_IPS: ${TRUSTED_GATEWAY_IPS:-}
+      ALLOW_DEMO_FALLBACK: ${ALLOW_DEMO_FALLBACK:-false}
+      REQUIRE_AUTH_HEADER: ${REQUIRE_AUTH_HEADER:-true}
+      SEED_DEMO_PROJECT: ${SEED_DEMO_PROJECT:-false}
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
+      AI_RUNTIME_CONFIG_MUTABLE: ${AI_RUNTIME_CONFIG_MUTABLE:-false}
+      AI_RUNTIME_CONFIG_ADMIN_TEACHER_IDS: ${AI_RUNTIME_CONFIG_ADMIN_TEACHER_IDS:-}
       SANDBOX_PYTHON: ${SANDBOX_PYTHON:-python3}
       FANYA_ALLOWED_ORIGINS: ${FANYA_ALLOWED_ORIGINS:-http://localhost:*,http://127.0.0.1:*}
     ports:
