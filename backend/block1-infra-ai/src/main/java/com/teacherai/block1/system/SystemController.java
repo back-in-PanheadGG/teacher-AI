@@ -170,15 +170,15 @@ public class SystemController {
     @Operation(summary = "获取教师端大模型 API 配置（仅支持 DeepSeek 官方与 OpenAI 接口，密钥严格脱敏）")
     @GetMapping("/ai-config")
     public ApiResponse<AiRuntimeConfigService.AiConfigView> getAiConfig() {
-        return ApiResponse.ok(requireAiConfigService().getConfig());
+        String actorId = currentTeacherActorId();
+        return ApiResponse.ok(requireAiConfigService().getConfig(actorId));
     }
 
     @Operation(summary = "更新教师端大模型 API 配置并持久化热生效（仅支持 DeepSeek 官方与 OpenAI 接口）")
     @PutMapping("/ai-config")
     public ApiResponse<AiRuntimeConfigService.AiConfigView> updateAiConfig(
             @RequestBody AiRuntimeConfigService.UpdateAiConfigRequest request) {
-        ActorContext current = ActorContextHolder.get();
-        String actorId = current != null ? current.actorId() : TeacherContext.getTeacherId();
+        String actorId = currentTeacherActorId();
         return ApiResponse.ok(requireAiConfigService().updateConfig(request, actorId));
     }
 
@@ -186,7 +186,16 @@ public class SystemController {
     @PostMapping("/ai-config/test")
     public ApiResponse<AiRuntimeConfigService.AiConnectionTestResult> testAiConfig(
             @RequestBody(required = false) AiRuntimeConfigService.TestAiConfigRequest request) {
-        return ApiResponse.ok(requireAiConfigService().testConnection(request));
+        String actorId = currentTeacherActorId();
+        return ApiResponse.ok(requireAiConfigService().testConnection(request, actorId));
+    }
+
+    private String currentTeacherActorId() {
+        ActorContext current = ActorContextHolder.get();
+        if (current != null && current.isStudent()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "学生角色无权访问教师端大模型 API 配置");
+        }
+        return current != null ? current.actorId() : TeacherContext.getTeacherId();
     }
 
     private AiRuntimeConfigService requireAiConfigService() {

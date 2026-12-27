@@ -146,9 +146,18 @@
       <div class="footer-row">
         <div class="teacher-context">
           <span>教师账号</span>
-          <button type="button" class="teacher-switch-btn mono" title="点击切换教师账号" @click="switchTeacherAccount">
+          <button
+            v-if="demoAuthAllowed"
+            type="button"
+            class="teacher-switch-btn mono"
+            title="点击切换演示教师账号"
+            @click="switchTeacherAccount"
+          >
             {{ systemInfo?.currentTeacherId || getTeacherId() }}
           </button>
+          <span v-else class="teacher-readonly mono" title="生产鉴权模式下教师身份由可信凭证决定">
+            {{ systemInfo?.currentTeacherId || getTeacherId() || '已认证教师' }}
+          </span>
         </div>
         <el-button
           class="theme-button"
@@ -168,11 +177,15 @@ import { ElMessage } from 'element-plus'
 import {
   Check, CircleCheck, Close, Connection, Document, Loading, Moon, Plus, Setting, Sunny, Upload, Warning,
 } from '@element-plus/icons-vue'
+import { isDemoAuthAllowed } from '../api/authContext'
 import { getTeacherId, materialApi, setTeacherId } from '../api/endpoints'
 import { useTheme } from '../composables/useTheme'
-import { MATERIAL_ACCEPT, SWAGGER_URL } from '../constants/workspace'
+import { MATERIAL_ACCEPT } from '../constants/workspace'
+
+const demoAuthAllowed = isDemoAuthAllowed()
 
 function switchTeacherAccount() {
+  if (!demoAuthAllowed) return
   const current = getTeacherId()
   const next = window.prompt('输入要切换的教师账号 ID（不同教师账号项目与资料严格隔离）：', current)
   if (!next || !next.trim() || next.trim() === current) return

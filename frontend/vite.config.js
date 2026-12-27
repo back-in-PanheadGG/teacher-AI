@@ -24,7 +24,13 @@ export default defineConfig(() => {
       rolldownOptions: {
         output: {
           codeSplitting: {
-            groups: [{ name: 'vue-runtime', test: /node_modules[\\/](?:@vue|vue)[\\/]/ }],
+            groups: [
+              { name: 'vue-runtime', test: /node_modules[\\/](?:@vue|vue)[\\/]/ },
+              { name: 'element-plus-icons', test: /node_modules[\\/]@element-plus[\\/]icons-vue[\\/]/ },
+              { name: 'element-plus', test: /node_modules[\\/](?:element-plus|@element-plus|@floating-ui|@popperjs|async-validator|lodash-es|dayjs|normalize-wheel-es)[\\/]/ },
+              { name: 'katex', test: /node_modules[\\/]katex[\\/]/ },
+              { name: 'axios', test: /node_modules[\\/]axios[\\/]/ },
+            ],
           },
         },
       },

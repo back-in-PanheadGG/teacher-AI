@@ -30,6 +30,10 @@ teacherai:
 app:
   ai:
     mock: ${TEACHERAI_MOCK_AI:false}
+    runtime-config:
+      mutable: ${AI_RUNTIME_CONFIG_MUTABLE:true}
+      admin-teacher-ids: ${AI_RUNTIME_CONFIG_ADMIN_TEACHER_IDS:}
+      allow-insecure-local-url: ${AI_RUNTIME_CONFIG_ALLOW_INSECURE_LOCAL_URL:false}
   sandbox:
     python: ${SANDBOX_PYTHON:python3}
   infra:

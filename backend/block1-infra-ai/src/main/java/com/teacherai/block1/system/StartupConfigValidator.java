@@ -205,7 +205,20 @@ public class StartupConfigValidator implements SmartInitializingSingleton, Appli
         return (mode == null || mode.isBlank()) ? "demo" : mode.trim().toLowerCase(Locale.ROOT);
     }
 
-    private static boolean isConfiguredRealSecret(String value, int minLength) {
+    public static boolean isPlaceholderSecret(String value) {
+        if (value == null || value.isBlank()) {
+            return false;
+        }
+        String lower = value.trim().toLowerCase(Locale.ROOT);
+        for (String marker : PLACEHOLDER_MARKERS) {
+            if (lower.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isConfiguredRealSecret(String value, int minLength) {
         if (value == null || value.isBlank()) {
             return false;
         }
@@ -213,13 +226,7 @@ public class StartupConfigValidator implements SmartInitializingSingleton, Appli
         if (trimmed.length() < minLength) {
             return false;
         }
-        String lower = trimmed.toLowerCase(Locale.ROOT);
-        for (String marker : PLACEHOLDER_MARKERS) {
-            if (lower.contains(marker)) {
-                return false;
-            }
-        }
-        return true;
+        return !isPlaceholderSecret(trimmed);
     }
 
     record DatasourceSummary(String engineType, boolean inMemory, boolean urlBlank) {

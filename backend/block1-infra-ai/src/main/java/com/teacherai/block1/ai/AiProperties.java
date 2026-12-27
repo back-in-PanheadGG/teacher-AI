@@ -2,28 +2,32 @@ package com.teacherai.block1.ai;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * 区块 1 大模型与语音适配层配置参数（前缀 {@code app.ai}）。
  */
 @ConfigurationProperties(prefix = "app.ai")
 public class AiProperties {
 
+    private static final String DEFAULT_BASE_URL = "https://api.openai.com/v1";
+    private static final String DEFAULT_CHAT_MODEL = "deepseek-chat";
+
     /**
      * 全局 AI Mock 开关；为 true 时零网络调用，返回离线合法测试数据。
      */
-    private boolean mock = true;
+    private volatile boolean mock = true;
 
     /**
-     * OpenAI 兼容协议 BaseURL（支持 DeepSeek、通义千问、智谱、OpenAI 等）。
+     * 原子运行时聊天端点快照，确保并发热更新与读取时 (provider, baseUrl, apiKey, chatModel) 绝不发生撕裂读。
      */
-    private String baseUrl = "https://api.openai.com/v1";
+    private final AtomicReference<EffectiveChatEndpoint> chatEndpointRef = new AtomicReference<>(
+            new EffectiveChatEndpoint(inferProvider(DEFAULT_BASE_URL), DEFAULT_BASE_URL, "", DEFAULT_CHAT_MODEL)
+    );
 
-    /**
-     * 通过环境变量或 application-local.yml 注入，严禁硬编码提交至仓库。
-     */
-    private String apiKey = "";
-
-    private String chatModel = "deepseek-chat";
     private String embeddingModel = "text-embedding-3-small";
     private String visionModel = "gpt-4o-mini";
     private String asrModel = "whisper-1";
@@ -64,6 +68,23 @@ public class AiProperties {
      */
     private AsrProperties asr = new AsrProperties();
 
+    /**
+     * 教师端运行时大模型 API 配置修改权限与安全开关（前缀 {@code app.ai.runtime-config}）。
+     */
+    private RuntimeConfigProperties runtimeConfig = new RuntimeConfigProperties();
+
+    public EffectiveChatEndpoint getEffectiveChatEndpoint() {
+        return chatEndpointRef.get();
+    }
+
+    public void updateChatEndpoint(String provider, String baseUrl, String apiKey, String chatModel) {
+        String safeBaseUrl = baseUrl == null ? "" : baseUrl;
+        String safeProvider = (provider == null || provider.isBlank()) ? inferProvider(safeBaseUrl) : provider.trim().toLowerCase(Locale.ROOT);
+        String safeApiKey = apiKey == null ? "" : apiKey;
+        String safeChatModel = chatModel == null ? "" : chatModel;
+        chatEndpointRef.set(new EffectiveChatEndpoint(safeProvider, safeBaseUrl, safeApiKey, safeChatModel));
+    }
+
     public boolean isMock() {
         return mock;
     }
@@ -73,27 +94,30 @@ public class AiProperties {
     }
 
     public String getBaseUrl() {
-        return baseUrl;
+        return chatEndpointRef.get().baseUrl();
     }
 
     public void setBaseUrl(String baseUrl) {
-        this.baseUrl = baseUrl;
+        String safe = baseUrl == null ? "" : baseUrl;
+        chatEndpointRef.updateAndGet(cur -> new EffectiveChatEndpoint(inferProvider(safe), safe, cur.apiKey(), cur.chatModel()));
     }
 
     public String getApiKey() {
-        return apiKey;
+        return chatEndpointRef.get().apiKey();
     }
 
     public void setApiKey(String apiKey) {
-        this.apiKey = apiKey;
+        String safe = apiKey == null ? "" : apiKey;
+        chatEndpointRef.updateAndGet(cur -> new EffectiveChatEndpoint(cur.provider(), cur.baseUrl(), safe, cur.chatModel()));
     }
 
     public String getChatModel() {
-        return chatModel;
+        return chatEndpointRef.get().chatModel();
     }
 
     public void setChatModel(String chatModel) {
-        this.chatModel = chatModel;
+        String safe = chatModel == null ? "" : chatModel;
+        chatEndpointRef.updateAndGet(cur -> new EffectiveChatEndpoint(cur.provider(), cur.baseUrl(), cur.apiKey(), safe));
     }
 
     public String getEmbeddingModel() {
@@ -214,6 +238,75 @@ public class AiProperties {
 
     public void setAsr(AsrProperties asr) {
         this.asr = asr == null ? new AsrProperties() : asr;
+    }
+
+    public RuntimeConfigProperties getRuntimeConfig() {
+        return runtimeConfig;
+    }
+
+    public void setRuntimeConfig(RuntimeConfigProperties runtimeConfig) {
+        this.runtimeConfig = runtimeConfig == null ? new RuntimeConfigProperties() : runtimeConfig;
+    }
+
+    private static String inferProvider(String baseUrl) {
+        if (baseUrl != null && baseUrl.toLowerCase(Locale.ROOT).contains("deepseek.com")) {
+            return "deepseek";
+        }
+        return "openai";
+    }
+
+    /**
+     * 不可变运行时聊天模型端点快照。
+     */
+    public record EffectiveChatEndpoint(String provider, String baseUrl, String apiKey, String chatModel) {
+        public String normalizedBaseUrl() {
+            String raw = (baseUrl == null || baseUrl.isBlank()) ? DEFAULT_BASE_URL : baseUrl.trim();
+            return raw.replaceAll("/+$", "");
+        }
+    }
+
+    /**
+     * 运行时大模型配置修改权限与 SSRF 安全开关（前缀 {@code app.ai.runtime-config}）。
+     */
+    public static class RuntimeConfigProperties {
+        /**
+         * 是否允许通过教师端 API 运行时修改全局大模型配置；正式 {@code prod} Profile 强制锁定为 false。
+         */
+        private volatile boolean mutable = true;
+
+        /**
+         * 允许修改/测试全局大模型配置的管理员教师 ID 白名单（非空时仅白名单内教师允许操作）。
+         */
+        private List<String> adminTeacherIds = new ArrayList<>();
+
+        /**
+         * 是否允许 http:// 本地回环地址（仅用于自动化测试或显式本机开发模拟，默认严格 false）。
+         */
+        private volatile boolean allowInsecureLocalUrl = false;
+
+        public boolean isMutable() {
+            return mutable;
+        }
+
+        public void setMutable(boolean mutable) {
+            this.mutable = mutable;
+        }
+
+        public List<String> getAdminTeacherIds() {
+            return adminTeacherIds;
+        }
+
+        public void setAdminTeacherIds(List<String> adminTeacherIds) {
+            this.adminTeacherIds = adminTeacherIds == null ? new ArrayList<>() : new ArrayList<>(adminTeacherIds);
+        }
+
+        public boolean isAllowInsecureLocalUrl() {
+            return allowInsecureLocalUrl;
+        }
+
+        public void setAllowInsecureLocalUrl(boolean allowInsecureLocalUrl) {
+            this.allowInsecureLocalUrl = allowInsecureLocalUrl;
+        }
     }
 
     /**
